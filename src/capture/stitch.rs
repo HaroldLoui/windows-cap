@@ -440,6 +440,37 @@ mod tests {
     }
 
     #[test]
+    fn stitches_scrolling_frames_with_small_animation() {
+        let width = 120;
+        let page_height = 400;
+        let bytes = page(width, page_height, 12);
+        let mut first = frame_from_page(width, &bytes, 0, 160);
+        let mut second = frame_from_page(width, &bytes, 100, 160);
+        let mut third = frame_from_page(width, &bytes, 200, 160);
+        // 每帧左上角有一个会闪烁的小块（固定 overlay，不随页面滚动）。
+        for (index, frame) in [&mut first, &mut second, &mut third].iter_mut().enumerate() {
+            let color = if index % 2 == 0 { 255 } else { 0 };
+            for y in 0..8 {
+                for x in 0..8 {
+                    let offset = (y * width as usize + x) * 4;
+                    frame.bgra[offset] = color;
+                }
+            }
+        }
+
+        let mut stitcher = Stitcher::new(first, -1);
+        assert!(matches!(
+            stitcher.add(second),
+            AddOutcome::Appended { rows: 100, .. }
+        ));
+        assert!(matches!(
+            stitcher.add(third),
+            AddOutcome::Appended { rows: 100, .. }
+        ));
+        assert_eq!(stitcher.height(), 360);
+    }
+
+    #[test]
     fn max_height_truncates_appended_rows() {
         let width = 120;
         let bytes = page(width, 300, 4);

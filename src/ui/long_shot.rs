@@ -38,7 +38,7 @@ use crate::util::error::{AppError, Result};
 
 const CLASS_NAME: PCWSTR = w!("window_cap_long_shot");
 const TIMER_TICK: usize = 1;
-const TICK_MS: u32 = 200;
+const TICK_MS: u32 = 80;
 const WM_MOUSELEAVE_EVENT: u32 = 0x02A3;
 
 /// 长截图会话动作。
@@ -88,7 +88,6 @@ struct Session {
     status_error: bool,
     hover: i32,
     action: Option<Action>,
-    previous: Option<Frame>,
 }
 
 impl Drop for Session {
@@ -156,7 +155,6 @@ pub fn capture(area: RectI, max_height: i64) -> Result<Option<Frame>> {
         status_error: false,
         hover: -1,
         action: None,
-        previous: None,
     };
     SESSION.with(|slot| *slot.borrow_mut() = Some(Box::new(session)));
 
@@ -784,22 +782,6 @@ impl Session {
                 self.set_status(format!("抓帧失败: {error}"), true);
                 return;
             }
-        };
-        let stable = self
-            .previous
-            .as_ref()
-            .map(|previous| previous.bgra == frame.bgra)
-            .unwrap_or(false);
-        let previous = self.previous.take();
-        self.previous = Some(frame);
-        if !stable {
-            if previous.is_some() {
-                self.set_status("滚动中…".to_string(), false);
-            }
-            return;
-        }
-        let Some(frame) = previous else {
-            return;
         };
         let outcome = stitcher.add(frame);
         match outcome {
