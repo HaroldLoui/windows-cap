@@ -4,7 +4,7 @@ Windows 截图与标注工具，使用 Rust + [`windows-rs`](https://github.com/
 
 仓库：<https://github.com/HaroldLoui/windows-cap>
 
-当前版本：**0.12.2**（长截图滚动拼接修复）。支持 Windows 10/11；57 项单元测试与静态检查通过；整虚拟桌面采集已在双屏混合 DPI 环境验证（2560×1600 @150% + 2560×1440 @100%，5120×1600 / 70 ms）；双屏遮罩交互（工具栏归属屏、跨屏拖动、初始提示标签）已完成人工回归；30 分钟长稳回归通过（200 连拍 + 15 次周期采集，内存 +0.0 MB）；4K/RDP/HDR 仍在兼容性测试中。
+当前版本：**0.12.3**（长截图内容变化恢复拼接）。支持 Windows 10/11；59 项单元测试与静态检查通过；整虚拟桌面采集已在双屏混合 DPI 环境验证（2560×1600 @150% + 2560×1440 @100%，5120×1600 / 70 ms）；双屏遮罩交互（工具栏归属屏、跨屏拖动、初始提示标签）已完成人工回归；30 分钟长稳回归通过（200 连拍 + 15 次周期采集，内存 +0.0 MB）；4K/RDP/HDR 仍在兼容性测试中。
 
 ![工具栏](docs/images/toolbar.png)
 
@@ -35,11 +35,11 @@ Windows 截图与标注工具，使用 Rust + [`windows-rs`](https://github.com/
 ### 下载
 
 - GitHub Releases：<https://github.com/HaroldLoui/windows-cap/releases>
-- 当前版本：[`v0.12.2`](https://github.com/HaroldLoui/windows-cap/releases/tag/v0.12.2)
-  - 便携版 `window-cap-0.12.2-portable.zip`，解压后运行 `window-cap.exe`
-  - 安装版 `window-cap-0.12.2.msi`，按当前用户安装（无需管理员）
-- 便携包 SHA256：`89143d80f217bb64ad6742724e942449a1d5fd211e9c65be83270483964bdf97`
-- MSI SHA256：`8b88b7c20dde83fd9c9598c2bf4d6ae5220376da5d8653105de8a04e858ff5c6`
+- 当前版本：[`v0.12.3`](https://github.com/HaroldLoui/windows-cap/releases/tag/v0.12.3)
+  - 便携版 `window-cap-0.12.3-portable.zip`，解压后运行 `window-cap.exe`
+  - 安装版 `window-cap-0.12.3.msi`，按当前用户安装（无需管理员）
+- 便携包 SHA256：`0cd502760cce30fdfb04b2b9cbbcba594e98cd860a4e4d4f272b48edc1436555`
+- MSI SHA256：`a619a9b8ca670327def8804f59f054ee0cd966eaa18c9da318070792124bc9cc`
 
 ### 从源码构建
 
@@ -169,7 +169,7 @@ src/output      PNG / 剪贴板
 - ✅ 双屏遮罩交互回归（v0.10.1，工具栏归属屏、跨屏拖动、初始提示标签）
 - ✅ 长稳回归 30 分钟（v0.10.2，200 连拍 + 15 次周期采集）
 - ✅ 放大镜 + 像素取色（v0.11.0，选区放大镜、`C` 复制色值）
-- ✅ 长截图（v0.12.2，自动抓帧 + 右侧预览 + 底部复制/取消 + 滚动持续拼接）
+- ✅ 长截图（v0.12.3，自动抓帧 + 右侧预览 + 底部复制/取消 + 内容变化恢复拼接）
 - ✅ MSI 安装包 + 自动更新（v0.12.0，按用户安装、SHA256 校验）
 - ⏳ 4K/RDP/HDR/独占全屏兼容性（无目标环境，暂缓）
 

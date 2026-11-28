@@ -109,12 +109,18 @@ impl Stitcher {
         let overlap = match find_overlap(&self.last, &frame) {
             OverlapResult::Found(overlap) => overlap,
             OverlapResult::NoOverlap => {
+                // 关键：即使这次没拼上，也把参考帧推进到当前画面。
+                // 否则页面内容一变，之后所有帧都会和旧参考帧比较，永远拼不上。
+                self.last = frame;
                 return AddOutcome::NoOverlap {
                     fixed_header,
                     fixed_footer,
                 };
             }
-            OverlapResult::Ambiguous => return AddOutcome::Ambiguous,
+            OverlapResult::Ambiguous => {
+                self.last = frame;
+                return AddOutcome::Ambiguous;
+            }
         };
 
         let new_rows = self.frame_height as i32 - overlap;
@@ -190,7 +196,9 @@ fn find_overlap(previous: &Frame, next: &Frame) -> OverlapResult {
     let next_gray = gray_rows(next, step, columns);
 
     let min_overlap = PROBE_ROWS.max(16);
-    let max_overlap = height - MIN_NEW_ROWS;
+    // 必须搜索到几乎整帧的重叠：小于 MIN_NEW_ROWS 的滚动也要先识别出来，
+    // 否则会被误判成 8 行新内容；保持参考帧不动，等滚动累积够再追加。
+    let max_overlap = height - 1;
     let probe_stride = 2;
     let probe_rows = (PROBE_ROWS / probe_stride).max(1) as usize;
 
@@ -468,6 +476,46 @@ mod tests {
             AddOutcome::Appended { rows: 100, .. }
         ));
         assert_eq!(stitcher.height(), 360);
+    }
+
+    #[test]
+    fn small_scroll_steps_accumulate() {
+        let width = 120;
+        let bytes = page(width, 300, 31);
+        let first = frame_from_page(width, &bytes, 0, 160);
+        let tiny = frame_from_page(width, &bytes, 4, 160);
+        let enough = frame_from_page(width, &bytes, 8, 160);
+
+        let mut stitcher = Stitcher::new(first, -1);
+        assert!(matches!(stitcher.add(tiny), AddOutcome::NoScroll));
+        assert!(matches!(
+            stitcher.add(enough),
+            AddOutcome::Appended { rows: 8, .. }
+        ));
+        assert_eq!(stitcher.height(), 168);
+    }
+
+    #[test]
+    fn recovers_after_content_change() {
+        let width = 120;
+        let old_page = page(width, 400, 21);
+        let new_page = page(width, 400, 22);
+        let first = frame_from_page(width, &old_page, 0, 160);
+        let changed = frame_from_page(width, &new_page, 100, 160);
+        let next = frame_from_page(width, &new_page, 200, 160);
+
+        let mut stitcher = Stitcher::new(first, -1);
+        assert!(matches!(
+            stitcher.add(changed),
+            AddOutcome::NoOverlap { .. } | AddOutcome::Ambiguous
+        ));
+        // 内容变化导致上一帧没拼上，但参考帧必须前进；
+        // 下一帧应能和“变化后的当前帧”接上，而不是永远卡在旧参考帧。
+        assert!(matches!(
+            stitcher.add(next),
+            AddOutcome::Appended { rows: 100, .. }
+        ));
+        assert_eq!(stitcher.height(), 260);
     }
 
     #[test]
