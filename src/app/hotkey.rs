@@ -26,6 +26,7 @@ use super::config::{Config, DEFAULT_CAPTURE_HOTKEY, DEFAULT_QUIT_HOTKEY, Hotkey}
 use super::config_watch::{ConfigWatcher, WM_APP_CONFIG_CHANGED};
 use super::single_instance::{self, SingleInstance, WM_APP_ACTIVATE};
 use super::tray::{Tray, TrayCommand, WM_TRAY};
+use super::update::{self, UpdateInfo, WM_APP_UPDATE_FOUND};
 use crate::capture::{CaptureBackend, GdiBackend, RectI, VirtualScreen};
 use crate::output::{clipboard, files};
 use crate::ui::{self, OutputAction, OverlayOptions, OverlayResult};
@@ -96,6 +97,7 @@ pub fn run_resident(config_path: Option<PathBuf>) -> Result<()> {
             config_path: path,
             tray: None,
             watcher: None,
+            update: None,
             capture_label: DEFAULT_CAPTURE_HOTKEY.to_string(),
             quit_label: DEFAULT_QUIT_HOTKEY.to_string(),
         });
@@ -139,6 +141,11 @@ pub fn run_resident(config_path: Option<PathBuf>) -> Result<()> {
             );
         }
 
+        // 步骤 3.5：启动后按配置检查更新（后台线程，不阻塞界面）。
+        if app.config.update.check_on_start {
+            update::spawn_check(hwnd, false);
+        }
+
         // 步骤 4：进入消息循环，退出时清理资源。
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
@@ -167,7 +174,7 @@ pub fn run_once(config_path: Option<PathBuf>, delay_ms: u64) -> Result<()> {
         std::thread::sleep(Duration::from_millis(delay_ms));
     }
 
-    match capture_flow(None, &config, false)? {
+    match capture_flow(None, &config, false, true)? {
         Some(outcome) => {
             log::info!("{}", outcome.message());
             Ok(())
@@ -209,6 +216,7 @@ pub fn run_overlay_selftest(iterations: u32) -> Result<()> {
                 scripted: Some(rect),
                 script_delay_ms: 40,
                 allow_pin: false,
+                allow_long: false,
             },
         )?;
     }
@@ -227,6 +235,7 @@ pub fn run_overlay_selftest(iterations: u32) -> Result<()> {
                 scripted: Some(rect),
                 script_delay_ms: 40,
                 allow_pin: false,
+                allow_long: false,
             },
         )? {
             OverlayResult::Confirmed {
@@ -285,6 +294,7 @@ struct CaptureOutcome {
     path: Option<PathBuf>,
     copied: bool,
     pinned: bool,
+    long: bool,
 }
 
 impl CaptureOutcome {
@@ -294,6 +304,16 @@ impl CaptureOutcome {
                 "已贴图 {}×{}（拖动移动，Ctrl+滚轮缩放，Esc/双击关闭）",
                 self.width, self.height
             );
+        }
+        if self.long {
+            let mut text = format!("已生成长图 {}×{}", self.width, self.height);
+            if let Some(path) = &self.path {
+                text.push_str(&format!("，已保存到 {}", path.display()));
+            }
+            if self.copied {
+                text.push_str("，已复制");
+            }
+            return text;
         }
         match (&self.path, self.copied) {
             (Some(path), false) => format!(
@@ -311,6 +331,7 @@ fn capture_flow(
     scripted: Option<RectI>,
     config: &Config,
     allow_pin: bool,
+    allow_long: bool,
 ) -> Result<Option<CaptureOutcome>> {
     // 步骤 1：抓取整屏作为遮罩冻结帧。
     let screen = VirtualScreen::current();
@@ -331,6 +352,7 @@ fn capture_flow(
             scripted,
             script_delay_ms: 80,
             allow_pin,
+            allow_long,
         },
     )?;
 
@@ -364,6 +386,7 @@ fn capture_flow(
                 path,
                 copied,
                 pinned: false,
+                long: false,
             }))
         }
         OverlayResult::Pinned { image } => {
@@ -377,6 +400,37 @@ fn capture_flow(
                 path: None,
                 copied: false,
                 pinned: true,
+                long: false,
+            }))
+        }
+        OverlayResult::LongShot { rect } => {
+            let Some(image) = ui::long_shot::capture(rect, config.capture.long_max_height)? else {
+                ::log::info!("long shot cancelled");
+                return Ok(None);
+            };
+            let target = files::path_in(&config.save_dir());
+            let saved = files::save_png(&image, &target);
+            if let Err(error) = &saved {
+                ::log::warn!("long shot save failed: {error}");
+            }
+            let copied = clipboard::put(&image);
+            if let Err(error) = &copied {
+                ::log::warn!("long shot copy failed: {error}");
+            }
+            ::log::info!(
+                "long shot ok {}x{} saved={} copied={}",
+                image.width,
+                image.height,
+                saved.is_ok(),
+                copied.is_ok()
+            );
+            Ok(Some(CaptureOutcome {
+                width: image.width,
+                height: image.height,
+                path: saved.ok().map(|_| target),
+                copied: copied.is_ok(),
+                pinned: false,
+                long: true,
             }))
         }
         OverlayResult::Cancelled => {
@@ -392,6 +446,7 @@ struct App {
     config_path: PathBuf,
     tray: Option<Tray>,
     watcher: Option<ConfigWatcher>,
+    update: Option<UpdateInfo>,
     capture_label: String,
     quit_label: String,
 }
@@ -464,7 +519,7 @@ impl App {
     }
 
     fn do_capture(&mut self) {
-        match capture_flow(None, &self.config, true) {
+        match capture_flow(None, &self.config, true, true) {
             Ok(Some(outcome)) => {
                 if outcome.path.is_some() {
                     self.notify(&outcome.message(), false);
@@ -553,10 +608,10 @@ impl App {
 
     fn show_menu(&mut self) {
         let autostart_enabled = autostart::is_enabled();
-        let command = self
-            .tray
-            .as_ref()
-            .and_then(|tray| tray.show_menu(autostart_enabled, &self.capture_label));
+        let update_version = self.update.as_ref().map(|info| info.version.as_str());
+        let command = self.tray.as_ref().and_then(|tray| {
+            tray.show_menu(autostart_enabled, &self.capture_label, update_version)
+        });
 
         let Some(command) = command else {
             return;
@@ -567,9 +622,30 @@ impl App {
             TrayCommand::DelayedCapture => self.start_capture(true),
             TrayCommand::Settings => self.open_settings(),
             TrayCommand::ToggleAutostart => self.toggle_autostart(),
+            TrayCommand::DownloadUpdate => self.download_update(),
             TrayCommand::Quit => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
+        }
+    }
+
+    /// 下载并启动 MSI 更新，随后退出当前实例。
+    fn download_update(&mut self) {
+        let Some(info) = self.update.clone() else {
+            return;
+        };
+        self.notify(&format!("正在下载更新 v{}…", info.version), false);
+        match update::download(&info) {
+            Ok(path) => match update::install(&path) {
+                Ok(()) => {
+                    self.notify("更新已下载，正在安装并重启…", false);
+                    unsafe {
+                        let _ = DestroyWindow(self.hwnd);
+                    }
+                }
+                Err(error) => self.notify(&format!("启动安装程序失败: {error}"), true),
+            },
+            Err(error) => self.notify(&format!("下载更新失败: {error}"), true),
         }
     }
 
@@ -770,6 +846,18 @@ unsafe extern "system" fn hotkey_wndproc(
                         &format!("window-cap 已在运行（{} 截图）", app.capture_label),
                         false,
                     );
+                }
+                LRESULT(0)
+            }
+            WM_APP_UPDATE_FOUND => {
+                if let Some(app) = state(hwnd)
+                    && let Some(info) = update::take_pending()
+                {
+                    app.notify(
+                        &format!("发现新版本 {}，可从托盘菜单下载更新", info.version),
+                        false,
+                    );
+                    app.update = Some(info);
                 }
                 LRESULT(0)
             }

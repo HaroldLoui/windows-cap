@@ -21,6 +21,7 @@ pub struct Config {
     pub capture: CaptureConfig,
     pub output: OutputConfig,
     pub ui: UiConfig,
+    pub update: UpdateConfig,
 }
 
 /// 全局热键配置。
@@ -32,11 +33,14 @@ pub struct HotkeyConfig {
 }
 
 /// 截图行为配置。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CaptureConfig {
     /// 截图前等待毫秒数（托盘“延迟截图”和 CLI `--delay` 使用）。
     pub delay_ms: u64,
+    /// 长截图最大高度（像素）；`-1` 表示不限。
+    #[serde(default = "default_long_max_height")]
+    pub long_max_height: i64,
 }
 
 /// 输出行为配置。
@@ -55,6 +59,14 @@ pub struct UiConfig {
     pub language: String,
 }
 
+/// 更新检查配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    /// 常驻启动时自动检查 GitHub Release（每天最多一次）。
+    pub check_on_start: bool,
+}
+
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
@@ -62,6 +74,19 @@ impl Default for HotkeyConfig {
             quit: DEFAULT_QUIT_HOTKEY.to_string(),
         }
     }
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            delay_ms: 0,
+            long_max_height: default_long_max_height(),
+        }
+    }
+}
+
+fn default_long_max_height() -> i64 {
+    10_000
 }
 
 impl Default for OutputConfig {
@@ -77,6 +102,14 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             language: "zh-CN".to_string(),
+        }
+    }
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            check_on_start: true,
         }
     }
 }
@@ -157,6 +190,7 @@ impl Config {
             self.output.format = "png".to_string();
         }
         self.capture.delay_ms = self.capture.delay_ms.min(60_000);
+        self.capture.long_max_height = self.capture.long_max_height.clamp(-1, 30_000);
         self
     }
 

@@ -29,6 +29,7 @@ pub enum TrayCommand {
     DelayedCapture,
     Settings,
     ToggleAutostart,
+    DownloadUpdate,
     Quit,
 }
 
@@ -39,7 +40,8 @@ impl TrayCommand {
             Self::DelayedCapture => 2,
             Self::Settings => 3,
             Self::ToggleAutostart => 4,
-            Self::Quit => 5,
+            Self::DownloadUpdate => 5,
+            Self::Quit => 6,
         }
     }
 
@@ -49,7 +51,8 @@ impl TrayCommand {
             2 => Some(Self::DelayedCapture),
             3 => Some(Self::Settings),
             4 => Some(Self::ToggleAutostart),
-            5 => Some(Self::Quit),
+            5 => Some(Self::DownloadUpdate),
+            6 => Some(Self::Quit),
             _ => None,
         }
     }
@@ -67,8 +70,12 @@ enum MenuEntry {
 }
 
 /// 按当前状态生成菜单条目（纯函数，便于单测）。
-fn menu_entries(autostart: bool, capture_label: &str) -> Vec<MenuEntry> {
-    vec![
+fn menu_entries(
+    autostart: bool,
+    capture_label: &str,
+    update_version: Option<&str>,
+) -> Vec<MenuEntry> {
+    let mut entries = vec![
         MenuEntry::Item {
             id: TrayCommand::Capture.id(),
             label: format!("截图    {capture_label}"),
@@ -84,6 +91,15 @@ fn menu_entries(autostart: bool, capture_label: &str) -> Vec<MenuEntry> {
             label: "设置...".to_string(),
             checked: false,
         },
+    ];
+    if let Some(version) = update_version {
+        entries.push(MenuEntry::Item {
+            id: TrayCommand::DownloadUpdate.id(),
+            label: format!("下载更新 v{version}"),
+            checked: false,
+        });
+    }
+    entries.extend([
         MenuEntry::Separator,
         MenuEntry::Item {
             id: TrayCommand::ToggleAutostart.id(),
@@ -96,7 +112,8 @@ fn menu_entries(autostart: bool, capture_label: &str) -> Vec<MenuEntry> {
             label: "退出".to_string(),
             checked: false,
         },
-    ]
+    ]);
+    entries
 }
 
 /// 托盘图标及其菜单。
@@ -171,12 +188,17 @@ impl Tray {
     }
 
     /// 弹出右键菜单并返回用户选择。
-    pub fn show_menu(&self, autostart: bool, capture_label: &str) -> Option<TrayCommand> {
+    pub fn show_menu(
+        &self,
+        autostart: bool,
+        capture_label: &str,
+        update_version: Option<&str>,
+    ) -> Option<TrayCommand> {
         // 步骤 1：构建菜单项。
         let menu = unsafe { CreatePopupMenu().ok()? };
 
         unsafe {
-            for entry in menu_entries(autostart, capture_label) {
+            for entry in menu_entries(autostart, capture_label, update_version) {
                 match entry {
                     MenuEntry::Item { id, label, checked } => {
                         let flags = if checked {
@@ -290,8 +312,8 @@ fn copy_wide(text: &str, destination: &mut [u16]) {
 mod tests {
     use super::*;
 
-    fn menu_labels(autostart: bool) -> Vec<String> {
-        menu_entries(autostart, "Ctrl+Alt+A")
+    fn menu_labels(autostart: bool, update: Option<&str>) -> Vec<String> {
+        menu_entries(autostart, "Ctrl+Alt+A", update)
             .into_iter()
             .filter_map(|entry| match entry {
                 MenuEntry::Item { label, .. } => Some(label),
@@ -302,7 +324,7 @@ mod tests {
 
     #[test]
     fn menu_drops_last_region_and_config_entries() {
-        let labels = menu_labels(false);
+        let labels = menu_labels(false, None);
         assert!(labels.iter().any(|label| label.starts_with("截图")));
         assert!(labels.iter().any(|label| label == "延迟 3 秒截图"));
         assert!(labels.iter().any(|label| label == "设置..."));
@@ -320,7 +342,7 @@ mod tests {
     #[test]
     fn menu_ids_are_unique_and_map_back() {
         let mut ids = Vec::new();
-        for entry in menu_entries(true, "Ctrl+Alt+B") {
+        for entry in menu_entries(true, "Ctrl+Alt+B", None) {
             if let MenuEntry::Item { id, .. } = entry {
                 assert!(!ids.contains(&id), "菜单 ID 重复: {id}");
                 assert!(
@@ -335,7 +357,7 @@ mod tests {
 
     #[test]
     fn autostart_flag_sets_checkmark() {
-        let checked = menu_entries(true, "Ctrl+Alt+A");
+        let checked = menu_entries(true, "Ctrl+Alt+A", None);
         assert!(checked.iter().any(|entry| matches!(
             entry,
             MenuEntry::Item {
@@ -345,7 +367,7 @@ mod tests {
             } if label == "开机自启"
         )));
 
-        let unchecked = menu_entries(false, "Ctrl+Alt+A");
+        let unchecked = menu_entries(false, "Ctrl+Alt+A", None);
         assert!(unchecked.iter().any(|entry| matches!(
             entry,
             MenuEntry::Item {
@@ -354,5 +376,16 @@ mod tests {
                 ..
             } if label == "开机自启"
         )));
+    }
+
+    #[test]
+    fn update_item_only_appears_when_available() {
+        assert!(
+            !menu_labels(false, None)
+                .iter()
+                .any(|label| label.contains("下载更新"))
+        );
+        let labels = menu_labels(false, Some("0.12.0"));
+        assert!(labels.iter().any(|label| label == "下载更新 v0.12.0"));
     }
 }

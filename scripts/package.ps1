@@ -1,7 +1,8 @@
 ﻿# 便携版打包
 
 param(
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [string]$Exe = ''
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,6 +11,13 @@ Set-Location $root
 
 $versionLine = Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"$'
 $version = $versionLine.Matches[0].Groups[1].Value
+
+if ([string]::IsNullOrWhiteSpace($Exe)) {
+    $Exe = Join-Path $root "target\release\window-cap.exe"
+}
+if (-not (Test-Path $Exe)) {
+    throw "未找到 $Exe；请先执行 cargo build --release"
+}
 
 if (-not $NoBuild) {
     cargo build --release
@@ -21,7 +29,7 @@ if (Test-Path $dist) {
 }
 New-Item -ItemType Directory -Path $dist | Out-Null
 
-Copy-Item "target\release\window-cap.exe" (Join-Path $dist "window-cap.exe")
+Copy-Item $Exe (Join-Path $dist "window-cap.exe")
 if (Test-Path "assets\app.ico") {
     Copy-Item "assets\app.ico" $dist
 }
@@ -33,13 +41,17 @@ $configExample = @(
     '',
     '[capture]',
     'delay_ms = 0',
+    'long_max_height = 10000',
     '',
     '[output]',
     'save_dir = "Pictures/Screenshots"',
     'format = "png"',
     '',
     '[ui]',
-    'language = "zh-CN"'
+    'language = "zh-CN"',
+    '',
+    '[update]',
+    'check_on_start = true'
 ) -join "`n"
 [System.IO.File]::WriteAllText((Join-Path $dist "config.example.toml"), $configExample)
 

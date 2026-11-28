@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="window-cap"
+           Language="2052"
+           Codepage="936"
+           Version="$(var.Version)"
+           Manufacturer="HaroldLoui"
+           UpgradeCode="4E7F0C1A-7B2D-4A54-9D6B-2C3E5F8A1B47">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             InstallPrivileges="limited"
+             Description="Windows 截图与标注工具"
+             Comments="https://github.com/HaroldLoui/windows-cap" />
+
+    <MajorUpgrade DowngradeErrorMessage="已安装更新的 window-cap 版本。"
+                  AllowSameVersionUpgrades="yes" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon.exe" SourceFile="$(var.SourceDir)\assets\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.exe" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/HaroldLoui/windows-cap" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="window-cap" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="window-cap" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="6A1AA5A4-602D-4FCB-AEC0-F4298638B1DB">
+        <File Id="WindowCapExe"
+              Source="$(var.ReleaseExe)"
+              Vital="yes" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\window-cap\Components"
+                       Name="MainExecutable"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+        <RemoveFolder Id="RemoveINSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="ConfigExample" Guid="4023207F-7CC7-46D9-836C-623C94CD966F">
+        <File Id="ConfigExampleToml"
+              Source="$(var.SourceDir)\packaging\config.example.toml" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\window-cap\Components"
+                       Name="ConfigExample"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseFile" Guid="976E27BC-2D3A-484A-9CE4-F17CEB9DEA95">
+        <File Id="LicenseTxt"
+              Source="$(var.SourceDir)\LICENSE" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\window-cap\Components"
+                       Name="LicenseFile"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="WindowCapShortcut"
+                  Name="window-cap"
+                  Description="Windows 截图与标注工具"
+                  Target="[INSTALLFOLDER]window-cap.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon.exe" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\window-cap"
+                       Name="installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="window-cap" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="ConfigExample" />
+      <ComponentRef Id="LicenseFile" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <UIRef Id="WixUI_InstallDir" />
+  </Product>
+</Wix>

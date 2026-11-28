@@ -5,7 +5,7 @@
 > 设置页 UI 调研：[设置页UI调研.md](设置页UI调研.md)  
 > 打磨与后续需求：[待办.md](待办.md)  
 > Beta 回归报告：[Beta回归.md](Beta回归.md)  
-> 更新：2026-11-15
+> 更新：2026-11-28
 
 ## 阶段状态
 
@@ -264,6 +264,13 @@
 - **配置文件监听**：新增 `app/config_watch.rs`（1 s 轮询 + 300 ms 抖动等待），变更后 `PostMessage` 通知常驻窗口重载；非法配置只提示、不覆盖文件
 - **CLI**：新增 `--reload-config`（无常驻实例时退出码 1）、`--open-config`
 - **验证**：45 项单测通过；真机验证自动重载、非法配置保护、`--last` 拒绝、放大镜/色值显示与两个新参数
+
+## v0.12.0（2026-11-28）
+
+- **长截图**：`capture/stitch.rs`（灰度 SAD 重叠、唯一性校验、最大高度、固定页头检测）+ `ui/long_shot.rs`（悬浮控制条）；工具栏新增“长截图”动作
+- **MSI**：`packaging/window-cap.wxs` + `scripts/package-msi.ps1`，WiX 3 按用户安装，开始菜单快捷方式
+- **自动更新**：`app/update.rs`（WinHTTP 查 GitHub Release、serde_json 解析、SHA256 校验、msiexec 安装重启）；托盘动态“下载更新”菜单；CLI `--check-update` / `--download-update`
+- **验证**：56 项单测；长图真机 700×1180；MSI 安装/卸载闭环；更新检查 HTTP 通路
 
 ## 提交记录
 

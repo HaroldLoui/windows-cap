@@ -1,0 +1,17 @@
+[hotkey]
+capture = "Ctrl+Alt+A"
+quit = "Ctrl+Alt+Q"
+
+[capture]
+delay_ms = 0
+long_max_height = 10000
+
+[output]
+save_dir = "Pictures/Screenshots"
+format = "png"
+
+[ui]
+language = "zh-CN"
+
+[update]
+check_on_start = true

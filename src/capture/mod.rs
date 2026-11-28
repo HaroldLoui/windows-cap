@@ -1,6 +1,7 @@
 //! 屏幕采集：虚拟桌面、显示器枚举与 GDI 后端（坐标均为物理像素）。
 
 pub mod gdi;
+pub mod stitch;
 
 use std::mem::size_of;
 

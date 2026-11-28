@@ -60,6 +60,14 @@ pub struct Cli {
     #[arg(long)]
     pub open_config: bool,
 
+    /// 检查 GitHub Release 是否有新版本后退出
+    #[arg(long)]
+    pub check_update: bool,
+
+    /// 检查并下载安装最新 MSI 后退出（脚本/无人值守）
+    #[arg(long)]
+    pub download_update: bool,
+
     /// 截图前延迟毫秒数（--once / --capture）
     #[arg(long, default_value_t = 0)]
     pub delay: u64,
@@ -125,6 +133,8 @@ pub enum Command {
     OpenConfig {
         config: Option<PathBuf>,
     },
+    CheckUpdate,
+    DownloadUpdate,
 }
 
 /// 无 UI 采集选项。
@@ -190,6 +200,8 @@ impl Cli {
             self.autostart.is_some(),
             self.reload_config,
             self.open_config,
+            self.check_update,
+            self.download_update,
         ]
         .iter()
         .filter(|present| **present)
@@ -197,7 +209,7 @@ impl Cli {
 
         if modes > 1 {
             return Err(AppError::msg(
-                "只能指定一个运行模式：--hotkey / --settings / --once / --selftest / --capture / --soak / --spike / --overlay-selftest / --autostart / --reload-config / --open-config",
+                "只能指定一个运行模式：--hotkey / --settings / --once / --selftest / --capture / --soak / --spike / --overlay-selftest / --autostart / --reload-config / --open-config / --check-update / --download-update",
             ));
         }
 
@@ -218,6 +230,12 @@ impl Cli {
             return Ok(Command::OpenConfig {
                 config: self.config,
             });
+        }
+        if self.check_update {
+            return Ok(Command::CheckUpdate);
+        }
+        if self.download_update {
+            return Ok(Command::DownloadUpdate);
         }
         if self.settings {
             return Ok(Command::Settings {
@@ -305,6 +323,15 @@ mod tests {
         ));
         assert!(parsed(&["--reload-config", "--capture"]).is_err());
         assert!(parsed(&["--reload-config", "--open-config"]).is_err());
+        assert!(matches!(
+            parsed(&["--check-update"]),
+            Ok(Command::CheckUpdate)
+        ));
+        assert!(matches!(
+            parsed(&["--download-update"]),
+            Ok(Command::DownloadUpdate)
+        ));
+        assert!(parsed(&["--check-update", "--download-update"]).is_err());
         // 上次选区功能已移除，--last 不再接受。
         assert!(parsed(&["--capture", "--last"]).is_err());
     }

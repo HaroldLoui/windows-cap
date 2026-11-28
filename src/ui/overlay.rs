@@ -63,6 +63,8 @@ pub struct OverlayOptions {
     pub script_delay_ms: u32,
     /// 是否允许贴图（常驻模式为 true）。
     pub allow_pin: bool,
+    /// 是否允许进入长截图模式（常驻模式为 true）。
+    pub allow_long: bool,
 }
 
 /// 输出行为枚举
@@ -82,6 +84,8 @@ pub enum OverlayResult {
     },
     /// 已贴图：仅输出图像。
     Pinned { image: Frame },
+    /// 进入长截图模式：只带选区，由调用方在主线程继续采集。
+    LongShot { rect: RectI },
     /// 已取消。
     Cancelled,
 }
@@ -124,6 +128,7 @@ pub fn select(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Res
             monitors,
             hint_monitor,
             allow_pin: options.allow_pin,
+            allow_long: options.allow_long,
             frame,
             dim,
             composed,
@@ -338,6 +343,7 @@ struct Overlay {
     /// 提示标签所在显示器（鼠标起始位置）。
     hint_monitor: VirtualScreen,
     allow_pin: bool,
+    allow_long: bool,
     frame: Frame,
     dim: Dib,
     composed: Dib,
@@ -514,6 +520,7 @@ impl Overlay {
                     .map(|document| document.can_redo())
                     .unwrap_or(false),
                 can_pin: self.allow_pin,
+                can_long: self.allow_long && !self.has_shapes(),
             };
             toolbar = Some(Toolbar::layout(rect, host, scale, &state));
             if let Some(layout) = toolbar.as_mut() {
@@ -576,6 +583,18 @@ impl Overlay {
             return;
         };
         self.finish(OverlayResult::Pinned { image });
+    }
+
+    /// 结束遮罩并让调用方进入长截图采集流程。
+    fn long_shot(&mut self) {
+        if self.result.is_some() {
+            return;
+        }
+        self.close_text_editor();
+        let Some(rect) = self.selection.confirmed_rect() else {
+            return;
+        };
+        self.finish(OverlayResult::LongShot { rect });
     }
 
     /// 取消并关闭遮罩。
@@ -1400,6 +1419,10 @@ impl Overlay {
                 self.pin_image();
                 return;
             }
+            ToolbarAction::LongShot => {
+                self.long_shot();
+                return;
+            }
             ToolbarAction::Cancel => {
                 self.cancel();
                 return;
@@ -2042,6 +2065,7 @@ fn tooltip_text(action: ToolbarAction) -> String {
         ToolbarAction::Redo => "重做 (Ctrl+Y)".to_string(),
         ToolbarAction::Copy => "复制 (Ctrl+C)".to_string(),
         ToolbarAction::Pin => "贴图".to_string(),
+        ToolbarAction::LongShot => "长截图".to_string(),
         ToolbarAction::Save => "保存 (Ctrl+S)".to_string(),
         ToolbarAction::Cancel => "关闭 (Esc)".to_string(),
         ToolbarAction::Noop => String::new(),

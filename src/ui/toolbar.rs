@@ -95,6 +95,7 @@ pub enum ToolbarAction {
     Undo,
     Redo,
     Pin,
+    LongShot,
     Copy,
     Save,
     Cancel,
@@ -121,6 +122,7 @@ pub struct ToolbarState {
     pub can_undo: bool,
     pub can_redo: bool,
     pub can_pin: bool,
+    pub can_long: bool,
 }
 
 /// 内置矢量图标。
@@ -130,6 +132,7 @@ enum Icon {
     Undo,
     Redo,
     Pin,
+    LongShot,
     Copy,
     Save,
     Close,
@@ -177,6 +180,9 @@ impl Toolbar {
         ];
         if state.can_pin {
             pin_actions.push((Icon::Pin, ToolbarAction::Pin, true));
+        }
+        if state.can_long {
+            pin_actions.push((Icon::LongShot, ToolbarAction::LongShot, true));
         }
         pin_actions.push((Icon::Copy, ToolbarAction::Copy, true));
         pin_actions.push((Icon::Save, ToolbarAction::Save, true));
@@ -848,6 +854,41 @@ unsafe fn draw_icon(graphics: *mut GpGraphics, icon: Icon, x: f32, y: f32, s: f3
                 stroke_lines(graphics, &[p(15.0, 6.0), p(11.0, 3.0)], color, u(1.6));
                 stroke_lines(graphics, &[p(15.0, 6.0), p(11.0, 9.0)], color, u(1.6));
             }
+            Icon::LongShot => {
+                stroke_rect(
+                    graphics,
+                    x + u(3.0),
+                    y + u(2.0),
+                    u(12.0),
+                    u(14.0),
+                    color,
+                    u(1.3),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(6.0),
+                    y + u(5.0),
+                    x + u(12.0),
+                    y + u(5.0),
+                    color,
+                    u(1.2),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(6.0),
+                    y + u(8.0),
+                    x + u(12.0),
+                    y + u(8.0),
+                    color,
+                    u(1.2),
+                );
+                stroke_lines(
+                    graphics,
+                    &[p(6.5, 11.0), p(9.0, 13.5), p(11.5, 11.0)],
+                    color,
+                    u(1.4),
+                );
+            }
             Icon::Copy => {
                 stroke_rect(
                     graphics,
@@ -999,6 +1040,7 @@ mod tests {
             can_undo: false,
             can_redo: false,
             can_pin: true,
+            can_long: true,
         }
     }
 
@@ -1084,6 +1126,7 @@ mod tests {
             ToolbarAction::Redo,
             ToolbarAction::Copy,
             ToolbarAction::Pin,
+            ToolbarAction::LongShot,
             ToolbarAction::Save,
             ToolbarAction::Cancel,
             ToolbarAction::Width(-1),

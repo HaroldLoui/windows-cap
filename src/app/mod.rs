@@ -7,6 +7,7 @@ pub mod config_watch;
 pub mod hotkey;
 pub mod single_instance;
 pub mod tray;
+pub mod update;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -48,7 +49,45 @@ pub fn run() -> Result<()> {
         cli::Command::Autostart(action) => autostart::run(action),
         cli::Command::ReloadConfig => reload_config_command(),
         cli::Command::OpenConfig { config } => open_config_command(config),
+        cli::Command::CheckUpdate => check_update_command(),
+        cli::Command::DownloadUpdate => download_update_command(),
     }
+}
+
+/// 检查、下载并启动 MSI 更新（脚本入口）。
+fn download_update_command() -> Result<()> {
+    match update::check()? {
+        Some(info) => {
+            log::info!(
+                "发现新版本 {}，开始下载 {}",
+                info.version,
+                info.download_url
+            );
+            let path = update::download(&info)?;
+            log::info!("更新包已下载: {}", path.display());
+            update::install(&path)?;
+            log::info!("已启动安装程序，等待当前进程退出后安装");
+            Ok(())
+        }
+        None => {
+            log::info!("已是最新版本 {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+    }
+}
+
+/// 检查 GitHub Release 并写入日志（用于脚本与发布验证）。
+fn check_update_command() -> Result<()> {
+    match update::check()? {
+        Some(info) => log::info!(
+            "发现新版本 {}（当前 {}），安装包 {}",
+            info.version,
+            env!("CARGO_PKG_VERSION"),
+            info.download_url
+        ),
+        None => log::info!("已是最新版本 {}", env!("CARGO_PKG_VERSION")),
+    }
+    Ok(())
 }
 
 /// 打开独立设置窗口（保存后退出；常驻模式请从托盘菜单打开）。

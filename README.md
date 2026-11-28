@@ -4,7 +4,7 @@ Windows 截图与标注工具，使用 Rust + [`windows-rs`](https://github.com/
 
 仓库：<https://github.com/HaroldLoui/windows-cap>
 
-当前版本：**0.11.0**（放大镜、托盘精简与配置监听）。支持 Windows 10/11；45 项单元测试与静态检查通过；整虚拟桌面采集已在双屏混合 DPI 环境验证（2560×1600 @150% + 2560×1440 @100%，5120×1600 / 70 ms）；双屏遮罩交互（工具栏归属屏、跨屏拖动、初始提示标签）已完成人工回归；30 分钟长稳回归通过（200 连拍 + 15 次周期采集，内存 +0.0 MB）；4K/RDP/HDR 仍在兼容性测试中。
+当前版本：**0.12.0**（长截图、MSI 与自动更新）。支持 Windows 10/11；56 项单元测试与静态检查通过；整虚拟桌面采集已在双屏混合 DPI 环境验证（2560×1600 @150% + 2560×1440 @100%，5120×1600 / 70 ms）；双屏遮罩交互（工具栏归属屏、跨屏拖动、初始提示标签）已完成人工回归；30 分钟长稳回归通过（200 连拍 + 15 次周期采集，内存 +0.0 MB）；4K/RDP/HDR 仍在兼容性测试中。
 
 ![工具栏](docs/images/toolbar.png)
 
@@ -16,10 +16,12 @@ Windows 截图与标注工具，使用 Rust + [`windows-rs`](https://github.com/
 - **工具栏**：纯图标两行布局、外部优先放置、hover/tooltip、撤销/重做/复制/保存/关闭
 - **放大镜/取色**：选区时跟随鼠标显示像素放大镜与 `#RRGGBB`，按 `C` 复制颜色值
 - **贴图 Pin**：截图置顶悬浮，阴影、拖动、Ctrl+滚轮缩放（显示百分比）、复制/保存/关闭
+- **长截图**：选区后点“长截图”，手动滚动、自动找重叠拼接；最大高度可配置
 - **输出**：复制到剪贴板（CF_DIB）、PNG 原子写入
 - **常驻**：托盘菜单、全局热键、单实例、配置（自动重载）、开机自启、延迟截图
+- **安装/更新**：MSI 按用户安装、GitHub Release 自动检查更新并下载安装
 - **设置页**：托盘“设置...”或 `--settings`，卡片布局、热键录制、保存目录、延迟、开机自启开关
-- **打包**：一键生成便携 zip
+- **打包**：一键生成便携 zip 与 MSI
 
 <p>
   <img src="docs/images/annotation-step.png" width="46%" alt="序号标注">
@@ -33,8 +35,11 @@ Windows 截图与标注工具，使用 Rust + [`windows-rs`](https://github.com/
 ### 下载
 
 - GitHub Releases：<https://github.com/HaroldLoui/windows-cap/releases>
-- 当前版本：[`v0.11.0`](https://github.com/HaroldLoui/windows-cap/releases/tag/v0.11.0) 便携 zip，解压后运行 `window-cap.exe`。
-- 便携包 SHA256：`5fa6266bc6043f15965c8aa9f547e1d5d79f4cda810baa903e40292037545db1`
+- 当前版本：[`v0.12.0`](https://github.com/HaroldLoui/windows-cap/releases/tag/v0.12.0)
+  - 便携版 `window-cap-0.12.0-portable.zip`，解压后运行 `window-cap.exe`
+  - 安装版 `window-cap-0.12.0.msi`，按当前用户安装（无需管理员）
+- 便携包 SHA256：`f46432e9a59d4149f3cd13748955b8b813e1df6e58be4a8d0595c1ee543fa031`
+- MSI SHA256：`f8cf85e2f7bf2f7b1ce370c6a569fb6e2203544f2064496f206dfec8c30bec5a`
 
 ### 从源码构建
 
@@ -68,9 +73,18 @@ powershell -NoProfile -File scripts\package.ps1
 2. 移动鼠标查看放大镜与 `#RRGGBB` 色值，按 `C` 复制颜色；
 3. 在工具栏选工具标注，`Ctrl+Z` 撤销；
 4. `Ctrl+C` 复制、`Ctrl+S` 保存、`Esc` 取消；
-5. 点击工具栏“贴图”按钮把当前结果固定到屏幕最上层。
+5. 点击工具栏“贴图”按钮把当前结果固定到屏幕最上层；
+6. 点击“长截图”后滚动页面，依次点“继续抓帧”，最后“完成”复制并保存长图。
+
+长截图只做手动滚动、纵向拼接；最大高度在 `[capture] long_max_height` 配置（`-1` 不限）。检测到固定页头/页脚时会提示可能重复。
 
 贴图窗口：左键拖动、`Ctrl+滚轮`缩放、`Enter`/`Ctrl+S` 保存、`Ctrl+C` 复制、`Esc`/双击关闭，外侧操作条也可点击。
+
+### 安装与更新
+
+- **MSI**：Releases 中的 `window-cap-<version>.msi` 按当前用户安装到 `%LOCALAPPDATA%\Programs\window-cap`，开始菜单创建快捷方式，不需要管理员权限。
+- **自动更新**：常驻启动时每天最多检查一次 GitHub Release；发现新版本后托盘菜单出现“下载更新”，点击即下载 MSI、校验 SHA256 并启动安装，安装完成后自动重启。
+- 命令行：`--check-update` 只检查；`--download-update` 检查并下载安装。
 
 ### 命令行
 
@@ -83,6 +97,8 @@ window-cap.exe --once          # 立即截图一次后退出
 window-cap.exe --capture --region 100,100,400,300 --output shot.png
 window-cap.exe --reload-config # 通知常驻实例重新加载配置
 window-cap.exe --open-config   # 用记事本打开配置文件
+window-cap.exe --check-update  # 检查 GitHub Release 是否有新版本
+window-cap.exe --download-update # 检查、下载并启动 MSI 更新
 window-cap.exe --selftest      # 环境/采集/剪贴板/落盘自检
 ```
 
@@ -102,6 +118,10 @@ save_dir = "Pictures/Screenshots"
 
 [capture]
 delay_ms = 0
+long_max_height = 10000
+
+[update]
+check_on_start = true
 ```
 
 修改保存后常驻实例会自动重载（约 1 秒）；也可用 `window-cap.exe --reload-config` 手动触发。
@@ -148,9 +168,9 @@ src/output      PNG / 剪贴板
 - ✅ 双屏遮罩交互回归（v0.10.1，工具栏归属屏、跨屏拖动、初始提示标签）
 - ✅ 长稳回归 30 分钟（v0.10.2，200 连拍 + 15 次周期采集）
 - ✅ 放大镜 + 像素取色（v0.11.0，选区放大镜、`C` 复制色值）
+- ✅ 长截图（v0.12.0，手动滚动 + 纵向 SAD 拼接）
+- ✅ MSI 安装包 + 自动更新（v0.12.0，按用户安装、SHA256 校验）
 - ⏳ 4K/RDP/HDR/独占全屏兼容性（无目标环境，暂缓）
-- ⏳ 截长图（方案评估完成）
-- ⏳ MSI 安装包 / 自动更新（等 GitHub 发布后）
 
 ## 贡献
 
