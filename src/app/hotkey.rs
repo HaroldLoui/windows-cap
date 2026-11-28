@@ -174,7 +174,8 @@ pub fn run_once(config_path: Option<PathBuf>, delay_ms: u64) -> Result<()> {
         std::thread::sleep(Duration::from_millis(delay_ms));
     }
 
-    match capture_flow(None, &config, false, true)? {
+    // 长截图入口暂时隐藏（功能与 --longshot CLI 保留），拼接质量稳定后再恢复。
+    match capture_flow(None, &config, false, false)? {
         Some(outcome) => {
             log::info!("{}", outcome.message());
             Ok(())
@@ -519,7 +520,8 @@ impl App {
     }
 
     fn do_capture(&mut self) {
-        match capture_flow(None, &self.config, true, true) {
+        // 长截图入口暂时隐藏（功能与 --longshot CLI 保留），拼接质量稳定后再恢复。
+        match capture_flow(None, &self.config, true, false) {
             Ok(Some(outcome)) => {
                 if outcome.path.is_some() {
                     self.notify(&outcome.message(), false);
