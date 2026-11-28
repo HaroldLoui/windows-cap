@@ -81,6 +81,11 @@ impl Stitcher {
         self.width
     }
 
+    /// 当前拼接结果的像素（BGRA，自顶向下）与宽高，供实时预览读取。
+    pub fn pixels(&self) -> (&[u8], u32, u32) {
+        (&self.bgra, self.width, self.height)
+    }
+
     /// 是否已因最大高度截断。
     #[allow(dead_code)] // 目前由单测与调试使用，悬浮控制条改用 AddOutcome 判断。
     pub fn truncated(&self) -> bool {

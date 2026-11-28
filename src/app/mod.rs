@@ -42,6 +42,7 @@ pub fn run() -> Result<()> {
         cli::Command::Settings { config } => settings_command(config),
         cli::Command::Once { config, delay_ms } => hotkey::run_once(config, delay_ms),
         cli::Command::Capture(options) => capture_command(options),
+        cli::Command::LongShot(options) => long_shot_command(options),
         cli::Command::Selftest => selftest(),
         cli::Command::Soak(iterations) => soak(iterations),
         cli::Command::Spike(name) => spike::run(&name),
@@ -104,6 +105,34 @@ pub(crate) fn settings_command(explicit_config: Option<PathBuf>) -> Result<()> {
             log::info!("设置已保存: {}", path.display());
         }
     }
+    Ok(())
+}
+
+/// 直接对指定区域进入长截图（脚本入口）。
+fn long_shot_command(options: cli::CaptureOptions) -> Result<()> {
+    let path = config::Config::path(options.config.as_deref());
+    let (config, warning) = config::Config::load_or_create(&path);
+    if let Some(warning) = warning {
+        log::warn!("配置: {warning}");
+    }
+    let region = options
+        .region
+        .ok_or_else(|| AppError::msg("--longshot 需要配合 --region 使用"))?;
+    let Some(frame) = crate::ui::long_shot::capture(region, config.capture.long_max_height)? else {
+        log::info!("长截图已取消");
+        return Ok(());
+    };
+    clipboard::put(&frame)?;
+    let target = options
+        .output
+        .unwrap_or_else(|| files::path_in(&config.save_dir()));
+    files::save_png(&frame, &target)?;
+    log::info!(
+        "长截图 {}x{} 已保存到 {} 并复制到剪贴板",
+        frame.width,
+        frame.height,
+        target.display()
+    );
     Ok(())
 }
 

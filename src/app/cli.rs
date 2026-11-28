@@ -36,6 +36,10 @@ pub struct Cli {
     #[arg(long)]
     pub capture: bool,
 
+    /// 直接对 `--region` 区域进入长截图
+    #[arg(long)]
+    pub longshot: bool,
+
     /// 配合 --capture：x,y,w,h
     #[arg(long, value_parser = parse_region)]
     pub region: Option<RectI>,
@@ -124,6 +128,7 @@ pub enum Command {
         delay_ms: u64,
     },
     Capture(CaptureOptions),
+    LongShot(CaptureOptions),
     Selftest,
     Soak(u32),
     Spike(String),
@@ -145,6 +150,7 @@ pub struct CaptureOptions {
     pub clipboard: bool,
     pub json: bool,
     pub delay_ms: u64,
+    pub config: Option<PathBuf>,
 }
 
 /// 解析命令行；`--help` / `--version` 写入日志后退出。
@@ -194,6 +200,7 @@ impl Cli {
             self.once,
             self.selftest,
             self.capture,
+            self.longshot,
             self.soak.is_some(),
             self.spike.is_some(),
             self.overlay_selftest.is_some(),
@@ -209,14 +216,18 @@ impl Cli {
 
         if modes > 1 {
             return Err(AppError::msg(
-                "只能指定一个运行模式：--hotkey / --settings / --once / --selftest / --capture / --soak / --spike / --overlay-selftest / --autostart / --reload-config / --open-config / --check-update / --download-update",
+                "只能指定一个运行模式：--hotkey / --settings / --once / --selftest / --capture / --longshot / --soak / --spike / --overlay-selftest / --autostart / --reload-config / --open-config / --check-update / --download-update",
             ));
         }
 
-        if capture_options_present && !self.capture && modes > 0 {
+        if capture_options_present && !self.capture && !self.longshot && modes > 0 {
             return Err(AppError::msg(
-                "--region / --output / --clipboard / --json 只能与 --capture 一起使用",
+                "--region / --output / --clipboard / --json 只能与 --capture 或 --longshot 一起使用",
             ));
+        }
+
+        if self.longshot && self.region.is_none() {
+            return Err(AppError::msg("--longshot 需要配合 --region 使用"));
         }
 
         // 步骤 2：按优先级选择命令。
@@ -267,13 +278,18 @@ impl Cli {
             });
         }
         if self.capture || capture_options_present {
-            return Ok(Command::Capture(CaptureOptions {
+            let options = CaptureOptions {
                 region: self.region,
                 output: self.output,
                 clipboard: self.clipboard,
                 json: self.json,
                 delay_ms: self.delay,
-            }));
+                config: self.config,
+            };
+            if self.longshot {
+                return Ok(Command::LongShot(options));
+            }
+            return Ok(Command::Capture(options));
         }
         if self.delay > 0 {
             return Err(AppError::msg("--delay 需要配合 --once 或 --capture 使用"));
@@ -334,5 +350,10 @@ mod tests {
         assert!(parsed(&["--check-update", "--download-update"]).is_err());
         // 上次选区功能已移除，--last 不再接受。
         assert!(parsed(&["--capture", "--last"]).is_err());
+        assert!(matches!(
+            parsed(&["--longshot", "--region", "1,2,3,4"]),
+            Ok(Command::LongShot(_))
+        ));
+        assert!(parsed(&["--longshot"]).is_err());
     }
 }
