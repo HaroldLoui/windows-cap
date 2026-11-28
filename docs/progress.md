@@ -270,7 +270,7 @@
 - **长截图**：`capture/stitch.rs`（灰度 SAD 重叠、唯一性校验、最大高度、固定页头检测）+ `ui/long_shot.rs`（悬浮控制条）；工具栏新增“长截图”动作
 - **MSI**：`packaging/window-cap.wxs` + `scripts/package-msi.ps1`，WiX 3 按用户安装，开始菜单快捷方式
 - **自动更新**：`app/update.rs`（WinHTTP 查 GitHub Release、serde_json 解析、SHA256 校验、msiexec 安装重启）；托盘动态“下载更新”菜单；CLI `--check-update` / `--download-update`
-- **验证**：56 项单测；长图真机 700×1180；MSI 安装/卸载闭环；更新检查 HTTP 通路
+- **验证**：56 项单测；长图真机 700×1180；MSI 安装/卸载闭环；自动更新从 0.11.0 演练下载/校验/安装 0.12.0 成功
 
 ## 提交记录
 
@@ -317,7 +317,8 @@
 | 2026-11-15 | 崩溃诊断/长稳 | `v0.10.2` | `006899f` | 崩溃诊断、soak 脚本 + PowerShell 5.1 BOM 修复、文档收尾；36 项测试通过；30 min 长稳 PASS |
 | 2026-11-15 | GitHub Release | `v0.10.2` | `006899f` | 便携 zip 571KB 发布，SHA256 6297D6…07AA 已校验 |
 | 2026-11-15 | 放大镜/托盘/配置 | `v0.11.0` | `a11f79c` | 放大镜 + 取色、托盘精简、配置监听、CLI 参数；45 项测试、2 min 长稳 PASS |
-| 2026-11-15 | GitHub Release | `v0.11.0` | `a11f79c` | 便携 zip 584KB 发布，SHA256 5FA626…5DB1 已校验 |
+| 2026-11-28 | 长截图/MSI/更新 | `v0.12.0` | `a75c9e6` | 长截图、WiX MSI、自动更新 + CLI；56 项测试；长图 700×1180；更新演练成功 |
+| 2026-11-28 | GitHub Release | `v0.12.0` | `a75c9e6` | 便携 zip 651KB + MSI 936KB 发布，SHA256 F46432…A031 / F8CF85…EC5A 已校验 |
 
 ## 后续（P6 / 收尾）
 
