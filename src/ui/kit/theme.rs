@@ -1,6 +1,13 @@
 //! 全局主题色：ARGB 供 GDI+ 使用，COLORREF 供 GDI 使用。
 
+use std::ffi::c_void;
+use std::mem::size_of;
+
 use windows::Win32::Foundation::COLORREF;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+};
 
 pub const ACCENT: u32 = 0xFFFF_9B2E;
 pub const ACCENT_COLORREF: COLORREF = COLORREF(0x002E_9BFF);
@@ -33,3 +40,21 @@ pub const OVERLAY_WHITE: COLORREF = COLORREF(0x00FF_FFFF);
 pub const OVERLAY_BORDER: COLORREF = COLORREF(0x0080_8080);
 
 pub const ICON_COLORREF: COLORREF = COLORREF(0x00E8_E8EC);
+
+/// 是否启用了 Windows 高对比度。
+pub fn high_contrast() -> bool {
+    let mut info = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            size_of::<HIGHCONTRASTW>() as u32,
+            Some(&mut info as *mut HIGHCONTRASTW as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    ok && info.dwFlags.contains(HCF_HIGHCONTRASTON)
+}

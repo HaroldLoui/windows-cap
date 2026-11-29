@@ -2,7 +2,7 @@
 
 use std::ptr::null_mut;
 
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{HDC, HFONT};
 use windows::Win32::Graphics::GdiPlus::{
     FlushIntentionSync, GdipCreateFromHDC, GdipDeleteGraphics, GdipFlush, GdipSetSmoothingMode,
@@ -392,6 +392,16 @@ impl Toolbar {
             }
             let _ = GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
             let s = self.scale;
+            let hc = crate::ui::kit::theme::high_contrast();
+            let panel_bg = if hc { 0xFF00_0000 } else { PANEL_BG };
+            let panel_border = if hc { 0xFFFF_FFFF } else { PANEL_BORDER };
+            let separator = if hc { 0xFFFF_FFFF } else { SEPARATOR };
+            let hover_bg = if hc { 0xFF30_3030 } else { HOVER_BG };
+            let close_hover = if hc { 0xFF80_2020 } else { CLOSE_HOVER };
+            let normal_icon = if hc { 0xFFFF_FFFF } else { ICON_COLOR };
+            let dim_icon = if hc { 0xFFAA_AAAA } else { ICON_DIM };
+            let close_icon = if hc { 0xFFFF_9090 } else { CLOSE_COLOR };
+            let accent = if hc { 0xFFFF_FF00 } else { ACCENT };
 
             // 步骤 2：绘制面板阴影、背景与行分隔线。
             let rect = self.rect;
@@ -411,7 +421,7 @@ impl Toolbar {
                 rect.width as f32,
                 rect.height as f32,
                 12.0 * s,
-                PANEL_BG,
+                panel_bg,
             );
             stroke_rounded(
                 graphics,
@@ -420,7 +430,7 @@ impl Toolbar {
                 rect.width as f32,
                 rect.height as f32,
                 12.0 * s,
-                PANEL_BORDER,
+                panel_border,
                 1.0 * s,
             );
 
@@ -435,7 +445,7 @@ impl Toolbar {
                     (row_y + inset) as f32,
                     divider as f32,
                     (row_y + self.cell - inset) as f32,
-                    SEPARATOR,
+                    separator,
                     1.0 * s,
                 );
             }
@@ -489,13 +499,13 @@ impl Toolbar {
                         rect.width as f32,
                         rect.height as f32,
                         8.0 * s,
-                        ACCENT,
+                        accent,
                     );
                 } else if hovered {
                     let color = if matches!(button.icon, Some(Icon::Close)) {
-                        CLOSE_HOVER
+                        close_hover
                     } else {
-                        HOVER_BG
+                        hover_bg
                     };
                     fill_rounded(
                         graphics,
@@ -509,13 +519,13 @@ impl Toolbar {
                 }
 
                 let color = if !button.enabled {
-                    ICON_DIM
+                    dim_icon
                 } else if button.active {
                     ACTIVE_ICON
                 } else if matches!(button.icon, Some(Icon::Close)) {
-                    CLOSE_COLOR
+                    close_icon
                 } else {
-                    ICON_COLOR
+                    normal_icon
                 };
 
                 if let Some(icon) = button.icon {
@@ -537,7 +547,17 @@ impl Toolbar {
                         right: button.rect.x + button.rect.width,
                         bottom: button.rect.y + button.rect.height,
                     };
-                    kit_text::draw_text_centered(hdc, label, &mut text_rect, font, ICON_COLORREF);
+                    kit_text::draw_text_centered(
+                        hdc,
+                        label,
+                        &mut text_rect,
+                        font,
+                        if hc {
+                            COLORREF(0x00FF_FFFF)
+                        } else {
+                            ICON_COLORREF
+                        },
+                    );
                 }
             }
 
