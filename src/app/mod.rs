@@ -55,6 +55,7 @@ pub fn run() -> Result<()> {
         cli::Command::Settings { config } => settings_command(config),
         cli::Command::Once { config, delay_ms } => hotkey::run_once(config, delay_ms),
         cli::Command::Capture(options) => capture_command(options),
+        cli::Command::Window(options) => window_capture_command(options),
         cli::Command::LongShot(options) => long_shot_command(options),
         cli::Command::Selftest => selftest(),
         cli::Command::Soak(iterations) => soak(iterations),
@@ -148,6 +149,15 @@ fn long_shot_command(options: cli::CaptureOptions) -> Result<()> {
         target.display()
     );
     Ok(())
+}
+
+/// 采集当前前台窗口；无 UI，按 `--output` / `--clipboard` 输出。
+fn window_capture_command(mut options: cli::CaptureOptions) -> Result<()> {
+    let Some(rect) = crate::capture::window::foreground_window_rect() else {
+        return Err(AppError::msg("当前没有可截取的前台窗口"));
+    };
+    options.region = Some(rect);
+    capture_command(options)
 }
 
 /// 无 UI 采集一次并按选项输出。

@@ -36,6 +36,10 @@ pub struct Cli {
     #[arg(long)]
     pub capture: bool,
 
+    /// 无 UI 采集当前前台窗口
+    #[arg(long)]
+    pub window: bool,
+
     /// 直接对 `--region` 区域进入长截图
     #[arg(long)]
     pub longshot: bool,
@@ -128,6 +132,7 @@ pub enum Command {
         delay_ms: u64,
     },
     Capture(CaptureOptions),
+    Window(CaptureOptions),
     LongShot(CaptureOptions),
     Selftest,
     Soak(u32),
@@ -200,6 +205,7 @@ impl Cli {
             self.once,
             self.selftest,
             self.capture,
+            self.window,
             self.longshot,
             self.soak.is_some(),
             self.spike.is_some(),
@@ -216,14 +222,18 @@ impl Cli {
 
         if modes > 1 {
             return Err(AppError::msg(
-                "只能指定一个运行模式：--hotkey / --settings / --once / --selftest / --capture / --longshot / --soak / --spike / --overlay-selftest / --autostart / --reload-config / --open-config / --check-update / --download-update",
+                "只能指定一个运行模式：--hotkey / --settings / --once / --selftest / --capture / --window / --longshot / --soak / --spike / --overlay-selftest / --autostart / --reload-config / --open-config / --check-update / --download-update",
             ));
         }
 
-        if capture_options_present && !self.capture && !self.longshot && modes > 0 {
+        if capture_options_present && !self.capture && !self.window && !self.longshot && modes > 0 {
             return Err(AppError::msg(
-                "--region / --output / --clipboard / --json 只能与 --capture 或 --longshot 一起使用",
+                "--region / --output / --clipboard / --json 只能与 --capture、--window 或 --longshot 一起使用",
             ));
+        }
+
+        if self.window && self.region.is_some() {
+            return Err(AppError::msg("--window 不能和 --region 一起使用"));
         }
 
         if self.longshot && self.region.is_none() {
@@ -276,6 +286,16 @@ impl Cli {
                 config: self.config,
                 delay_ms: self.delay,
             });
+        }
+        if self.window {
+            return Ok(Command::Window(CaptureOptions {
+                region: None,
+                output: self.output,
+                clipboard: self.clipboard,
+                json: self.json,
+                delay_ms: self.delay,
+                config: self.config,
+            }));
         }
         if self.capture || capture_options_present {
             let options = CaptureOptions {
@@ -355,5 +375,10 @@ mod tests {
             Ok(Command::LongShot(_))
         ));
         assert!(parsed(&["--longshot"]).is_err());
+        assert!(matches!(
+            parsed(&["--window", "--output", "window.png"]),
+            Ok(Command::Window(_))
+        ));
+        assert!(parsed(&["--window", "--region", "1,2,3,4"]).is_err());
     }
 }
