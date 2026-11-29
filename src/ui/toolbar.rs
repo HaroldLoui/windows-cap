@@ -133,6 +133,7 @@ pub struct ToolbarState {
     pub can_window: bool,
     pub can_region: bool,
     pub text_background: u32,
+    pub highlight_alpha: u8,
 }
 
 /// 内置矢量图标。
@@ -216,7 +217,7 @@ impl Toolbar {
                 Some(Icon::HighlightAlpha),
                 ToolbarAction::HighlightAlpha,
                 false,
-                None,
+                Some((state.color & 0x00FF_FFFF) | ((state.highlight_alpha as u32) << 24)),
             )),
             Tool::Text => Some((
                 None,
@@ -1300,6 +1301,7 @@ mod tests {
             can_window: true,
             can_region: true,
             text_background: 0,
+            highlight_alpha: 0x80,
         }
     }
 
