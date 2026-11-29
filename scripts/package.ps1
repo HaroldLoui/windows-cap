@@ -1,4 +1,4 @@
-# 便携版打包
+﻿# 便携版打包
 
 param(
     [switch]$NoBuild,
