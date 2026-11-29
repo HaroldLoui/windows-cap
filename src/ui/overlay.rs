@@ -535,7 +535,8 @@ impl Overlay {
                     .unwrap_or(false),
                 can_pin: self.allow_pin,
                 can_long: self.allow_long && !self.has_shapes(),
-                can_window: self.window.is_some() && !self.has_shapes(),
+                // 截窗口工具栏入口暂时关闭；窗口采集代码保留，后续恢复只需放开这里。
+                can_window: false,
                 can_region: !self.has_shapes(),
                 text_background: self.text_background,
                 highlight_alpha: self.highlight_alpha,
