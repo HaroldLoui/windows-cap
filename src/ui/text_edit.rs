@@ -3,7 +3,9 @@
 use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BitBlt, DeleteObject, GetClipBox, HDC, HGDIOBJ, SRCCOPY};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, DeleteObject, GetClipBox, HDC, HGDIOBJ, InvalidateRect, SRCCOPY, UpdateWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::Ime::{
     HIMC, ImmAssociateContext, ImmCreateContext, ImmDestroyContext,
@@ -15,7 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DestroyWindow, ES_AUTOVSCROLL, ES_MULTILINE, GWLP_WNDPROC,
     GetParent, GetWindowTextLengthW, GetWindowTextW, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_SETFONT, WNDPROC, WS_CHILD, WS_VISIBLE,
+    WINDOW_STYLE, WM_APP, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_SETFONT, WNDPROC, WS_CHILD,
+    WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -266,6 +269,12 @@ unsafe extern "system" fn edit_wndproc(
 
         // 步骤 3：其余消息交回子类化前的窗口过程。
         let previous: WNDPROC = std::mem::transmute(OLD_PROC.load(Ordering::SeqCst));
-        CallWindowProcW(previous, hwnd, message, wparam, lparam)
+        let result = CallWindowProcW(previous, hwnd, message, wparam, lparam);
+        // 透明背景的 EDIT 在退格/删除时不会自动擦掉旧字形；按键后整体重绘一次。
+        if message == WM_KEYDOWN || message == WM_CHAR {
+            let _ = InvalidateRect(Some(hwnd), None, true);
+            let _ = UpdateWindow(hwnd);
+        }
+        result
     }
 }

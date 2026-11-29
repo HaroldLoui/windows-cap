@@ -539,6 +539,8 @@ impl Overlay {
                 can_long: self.allow_long && !self.has_shapes(),
                 can_window: self.window.is_some() && !self.has_shapes(),
                 can_region: !self.has_shapes(),
+                arrow_filled: self.arrow_filled,
+                text_background: self.text_background != 0,
             };
             toolbar = Some(Toolbar::layout(rect, host, scale, &state));
             if let Some(layout) = toolbar.as_mut() {

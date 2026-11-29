@@ -133,6 +133,8 @@ pub struct ToolbarState {
     pub can_long: bool,
     pub can_window: bool,
     pub can_region: bool,
+    pub arrow_filled: bool,
+    pub text_background: bool,
 }
 
 /// 内置矢量图标。
@@ -146,6 +148,7 @@ enum Icon {
     Window,
     HighlightAlpha,
     ArrowStyle,
+    ArrowStyleOpen,
     TextBackground,
     RegionInput,
     Copy,
@@ -213,9 +216,21 @@ impl Toolbar {
         let colors_width = 8 * cell + 7 * gap;
         let width_controls = cell + gap + (40.0 * scale) as i32 + gap + cell;
         let style = match state.tool {
-            Tool::Highlight => Some((Icon::HighlightAlpha, ToolbarAction::HighlightAlpha)),
-            Tool::Arrow => Some((Icon::ArrowStyle, ToolbarAction::ArrowStyle)),
-            Tool::Text => Some((Icon::TextBackground, ToolbarAction::TextBackground)),
+            Tool::Highlight => Some((Icon::HighlightAlpha, ToolbarAction::HighlightAlpha, false)),
+            Tool::Arrow => Some((
+                if state.arrow_filled {
+                    Icon::ArrowStyle
+                } else {
+                    Icon::ArrowStyleOpen
+                },
+                ToolbarAction::ArrowStyle,
+                !state.arrow_filled,
+            )),
+            Tool::Text => Some((
+                Icon::TextBackground,
+                ToolbarAction::TextBackground,
+                state.text_background,
+            )),
             _ => None,
         };
         let style_width = if style.is_some() { cell + gap } else { 0 };
@@ -325,7 +340,7 @@ impl Toolbar {
             active: false,
         });
         x += cell + gap;
-        if let Some((style_icon, style_action)) = style {
+        if let Some((style_icon, style_action, style_active)) = style {
             buttons.push(Button {
                 rect: RectI::new(x, row2_y, cell, cell),
                 action: style_action,
@@ -333,7 +348,7 @@ impl Toolbar {
                 swatch: None,
                 label: None,
                 enabled: true,
-                active: false,
+                active: style_active,
             });
         }
 
@@ -1146,7 +1161,7 @@ unsafe fn draw_icon(graphics: *mut GpGraphics, icon: Icon, x: f32, y: f32, s: f3
                 );
                 fill_rounded(graphics, x + u(6.0), y + u(6.0), u(6.0), u(6.0), 1.0, color);
             }
-            Icon::ArrowStyle => {
+            Icon::ArrowStyleOpen => {
                 stroke_line(
                     graphics,
                     x + u(3.0),
@@ -1162,6 +1177,18 @@ unsafe fn draw_icon(graphics: *mut GpGraphics, icon: Icon, x: f32, y: f32, s: f3
                     color,
                     u(1.6),
                 );
+            }
+            Icon::ArrowStyle => {
+                stroke_line(
+                    graphics,
+                    x + u(3.0),
+                    y + u(15.0),
+                    x + u(12.0),
+                    y + u(6.0),
+                    color,
+                    u(1.6),
+                );
+                fill_polygon(graphics, &[p(15.0, 3.0), p(8.0, 4.5), p(13.5, 10.0)], color);
             }
             Icon::TextBackground => {
                 stroke_rect(
@@ -1300,6 +1327,8 @@ mod tests {
             can_long: true,
             can_window: true,
             can_region: true,
+            arrow_filled: true,
+            text_background: false,
         }
     }
 
