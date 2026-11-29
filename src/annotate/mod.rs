@@ -179,6 +179,76 @@ impl Document {
         self.shapes.iter().filter(|shape| shape.is_step()).count() as u32 + 1
     }
 
+    /// 找到点下的文字标注，返回其在 `shapes` 中的序号（后添加的优先）。
+    pub fn text_at(&self, point: Point) -> Option<usize> {
+        self.shapes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, shape)| {
+                let ShapeKind::Text {
+                    pos,
+                    text,
+                    size,
+                    max_width,
+                    ..
+                } = &shape.kind
+                else {
+                    return None;
+                };
+                let width = if *max_width > 0.0 {
+                    *max_width
+                } else {
+                    text.chars().count() as f32 * size * 0.75
+                };
+                let lines = if *max_width > 0.0 {
+                    (text.chars().count() as f32 * size * 0.75 / max_width)
+                        .ceil()
+                        .max(1.0)
+                } else {
+                    text.lines().count().max(1) as f32
+                };
+                let height = (size * 1.5 * lines).max(*size);
+                (point.0 >= pos.0
+                    && point.1 >= pos.1
+                    && (point.0 as f32) <= pos.0 as f32 + width
+                    && (point.1 as f32) <= pos.1 as f32 + height)
+                    .then_some(index)
+            })
+    }
+
+    /// 读取文字标注的编辑数据。
+    pub fn text_edit_data(&self, index: usize) -> Option<(Point, String, u32)> {
+        let ShapeKind::Text {
+            pos,
+            text,
+            background,
+            ..
+        } = &self.shapes.get(index)?.kind
+        else {
+            return None;
+        };
+        Some((*pos, text.clone(), *background))
+    }
+
+    /// 替换文字标注内容并重建表面。
+    pub fn replace_text(&mut self, index: usize, text: String, background: u32) -> bool {
+        let Some(shape) = self.shapes.get_mut(index) else {
+            return false;
+        };
+        let ShapeKind::Text {
+            text: current,
+            background: current_background,
+            ..
+        } = &mut shape.kind
+        else {
+            return false;
+        };
+        *current = text;
+        *current_background = background;
+        self.rebuild().is_ok()
+    }
+
     /// 提交标注并增量绘制到共享表面。
     pub fn add(&mut self, shape: Shape) -> Result<()> {
         render::draw_shape(&mut self.surface, &shape, (0, 0))?;

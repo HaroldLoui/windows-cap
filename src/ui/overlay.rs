@@ -26,8 +26,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_SIZENWSE, IDC_SIZEWE, IsWindow, KillTimer, LoadCursorW, MSG, PostThreadMessageW, SW_SHOW,
     SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
     ShowWindow, TranslateMessage, WM_APP, WM_CREATE, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NCHITTEST,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -145,6 +145,7 @@ pub fn select(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Res
             text_background: 0,
             drag: None,
             text_editor: None,
+            editing_text: None,
             region_editor: false,
             text_scale: 1.0,
             toolbar: None,
@@ -365,6 +366,8 @@ struct Overlay {
     text_background: u32,
     drag: Option<Drag>,
     text_editor: Option<TextEditor>,
+    /// 正在编辑的已有文字标注序号。
+    editing_text: Option<usize>,
     /// 输入框是否为“精确选区 x,y,w,h”。
     region_editor: bool,
     /// 打开文字输入框时的缩放系数。
@@ -714,7 +717,21 @@ impl Overlay {
             return;
         }
 
-        // 步骤 3：非空文字转为文档坐标下的标注，并恢复遮罩焦点。
+        // 步骤 3：双击已有文字时替换原标注，而不是新增一个。
+        let editing_text = self.editing_text.take();
+        if let Some(index) = editing_text {
+            if let Some(document) = self.document.as_mut() {
+                let _ = document.replace_text(index, text, self.text_background);
+            }
+            unsafe {
+                let _ = SetFocus(Some(self.hwnd));
+            }
+            self.refresh_toolbar();
+            self.invalidate();
+            return;
+        }
+
+        // 步骤 4：非空文字转为文档坐标下的标注，并恢复遮罩焦点。
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             let max_width = self
@@ -750,8 +767,52 @@ impl Overlay {
     /// 放弃当前文字输入并关闭输入框。
     fn cancel_text(&mut self) {
         self.region_editor = false;
+        self.editing_text = None;
         self.close_text_editor();
         self.invalidate();
+    }
+
+    /// 双击已有文字：打开输入框并预填旧内容。
+    fn on_double_click(&mut self, screen: (i32, i32)) {
+        if self.text_editor.is_some() || self.tool != Tool::Select {
+            return;
+        }
+        let Some(point) = self.doc_point(screen) else {
+            return;
+        };
+        let Some((index, pos, text)) = self.document.as_ref().and_then(|document| {
+            document.text_at(point).and_then(|index| {
+                document
+                    .text_edit_data(index)
+                    .map(|(pos, text, _)| (index, pos, text))
+            })
+        }) else {
+            return;
+        };
+        let Some(selection) = self.selection.rect() else {
+            return;
+        };
+        let client = (
+            selection.x - self.area.x + pos.0,
+            selection.y - self.area.y + pos.1,
+        );
+        let scale = self.scale_at(screen.0, screen.1);
+        self.compose();
+        let font_size = 24.0 * (self.width / 4.0).clamp(0.75, 2.0) * scale;
+        match TextEditor::open(self.hwnd, client, pos, scale, font_size, &self.composed) {
+            Ok(editor) => {
+                let wide = crate::ui::kit::text::wide(&text);
+                unsafe {
+                    let _ = SetWindowTextW(editor.hwnd, PCWSTR(wide.as_ptr()));
+                }
+                self.text_editor = Some(editor);
+                self.editing_text = Some(index);
+                self.text_scale = scale;
+                self.tooltip_action = None;
+                self.invalidate();
+            }
+            Err(error) => ::log::warn!("edit text input failed: {error}"),
+        }
     }
 
     /// 将背景、选区、预览与界面合成到后备 DIB。
@@ -2251,6 +2312,13 @@ unsafe extern "system" fn overlay_wndproc(
                 if let Some(overlay) = state(hwnd) {
                     let point = overlay.screen_point(lparam);
                     overlay.on_mouse_down(point);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONDBLCLK => {
+                if let Some(overlay) = state(hwnd) {
+                    let point = overlay.screen_point(lparam);
+                    overlay.on_double_click(point);
                 }
                 LRESULT(0)
             }
