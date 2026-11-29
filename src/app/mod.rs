@@ -123,6 +123,7 @@ fn long_shot_command(options: cli::CaptureOptions) -> Result<()> {
         return Ok(());
     };
     clipboard::put(&frame)?;
+    clipboard::schedule_clear(config.capture.clipboard_clear_seconds);
     let target = options
         .output
         .unwrap_or_else(|| files::path_in(&config.save_dir()));
@@ -138,6 +139,7 @@ fn long_shot_command(options: cli::CaptureOptions) -> Result<()> {
 
 /// 无 UI 采集一次并按选项输出。
 pub(crate) fn capture_command(options: cli::CaptureOptions) -> Result<()> {
+    let config = config::Config::load_or_create(&config::Config::path(options.config.as_deref())).0;
     // 步骤 1：按需延迟，并确定采集区域。
     if options.delay_ms > 0 {
         log::info!("{} ms 后采集…", options.delay_ms);
@@ -178,6 +180,7 @@ pub(crate) fn capture_command(options: cli::CaptureOptions) -> Result<()> {
 
     let clipboard_ok = if options.clipboard {
         clipboard::put(&frame)?;
+        clipboard::schedule_clear(config.capture.clipboard_clear_seconds);
         true
     } else {
         false

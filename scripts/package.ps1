@@ -1,4 +1,4 @@
-﻿# 便携版打包
+# 便携版打包
 
 param(
     [switch]$NoBuild,
@@ -42,6 +42,7 @@ $configExample = @(
     '[capture]',
     'delay_ms = 0',
     'long_max_height = 10000',
+    'clipboard_clear_seconds = 0',
     '',
     '[output]',
     'save_dir = "Pictures/Screenshots"',

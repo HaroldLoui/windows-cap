@@ -14,12 +14,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, KillTimer, MSG,
-    PostQuitMessage, RegisterClassW, SW_HIDE, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_HOTKEY,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, KillTimer, MB_ICONINFORMATION,
+    MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassW, SW_HIDE, SetTimer, SetWindowLongPtrW,
+    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY,
+    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    WS_OVERLAPPED,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use super::autostart;
 use super::config::{Config, DEFAULT_CAPTURE_HOTKEY, DEFAULT_QUIT_HOTKEY, Hotkey};
@@ -217,6 +218,7 @@ pub fn run_overlay_selftest(iterations: u32) -> Result<()> {
                 script_delay_ms: 40,
                 allow_pin: false,
                 allow_long: false,
+                window: None,
             },
         )?;
     }
@@ -236,6 +238,7 @@ pub fn run_overlay_selftest(iterations: u32) -> Result<()> {
                 script_delay_ms: 40,
                 allow_pin: false,
                 allow_long: false,
+                window: None,
             },
         )? {
             OverlayResult::Confirmed {
@@ -345,6 +348,7 @@ fn capture_flow(
     let capture_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     // 步骤 2：进入遮罩完成选区与标注。
+    let window = crate::capture::window::foreground_window_rect();
     let result = ui::select(
         frame,
         screen,
@@ -353,6 +357,7 @@ fn capture_flow(
             script_delay_ms: 80,
             allow_pin,
             allow_long,
+            window,
         },
     )?;
 
@@ -362,6 +367,7 @@ fn capture_flow(
             let (copied, path) = match action {
                 OutputAction::Copy => {
                     clipboard::put(&image)?;
+                    clipboard::schedule_clear(config.capture.clipboard_clear_seconds);
                     (true, None)
                 }
                 OutputAction::Save => {
@@ -416,6 +422,8 @@ fn capture_flow(
             let copied = clipboard::put(&image);
             if let Err(error) = &copied {
                 ::log::warn!("long shot copy failed: {error}");
+            } else {
+                clipboard::schedule_clear(config.capture.clipboard_clear_seconds);
             }
             ::log::info!(
                 "long shot ok {}x{} saved={} copied={}",
@@ -621,11 +629,67 @@ impl App {
             TrayCommand::Capture => self.start_capture(false),
             TrayCommand::DelayedCapture => self.start_capture(true),
             TrayCommand::Settings => self.open_settings(),
+            TrayCommand::OpenConfig => self.open_config_file(),
+            TrayCommand::OpenLogs => self.open_logs_dir(),
+            TrayCommand::OpenScreenshots => self.open_screenshots_dir(),
+            TrayCommand::About => self.show_about(),
+            TrayCommand::CloseAllPins => crate::ui::pin::close_all(),
             TrayCommand::ToggleAutostart => self.toggle_autostart(),
             TrayCommand::DownloadUpdate => self.download_update(),
             TrayCommand::Quit => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
+        }
+    }
+
+    fn open_config_file(&self) {
+        if let Err(error) = std::process::Command::new("notepad")
+            .arg(&self.config_path)
+            .spawn()
+        {
+            self.notify(&format!("打开配置失败: {error}"), true);
+        }
+    }
+
+    fn open_logs_dir(&self) {
+        if let Some(dir) = crate::util::log::dir() {
+            self.open_directory(&dir, "日志目录");
+        } else {
+            self.notify("无法定位日志目录", true);
+        }
+    }
+
+    fn open_screenshots_dir(&self) {
+        let dir = self.config.save_dir();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.notify(&format!("创建截图目录失败: {error}"), true);
+            return;
+        }
+        self.open_directory(&dir, "截图目录");
+    }
+
+    fn open_directory(&self, dir: &std::path::Path, label: &str) {
+        if let Err(error) = std::process::Command::new("explorer").arg(dir).spawn() {
+            self.notify(&format!("打开{label}失败: {error}"), true);
+        }
+    }
+
+    fn show_about(&self) {
+        let text = format!(
+            "window-cap {}\n\n截图：{}\n退出：{}\n配置：{}\n\nRust + windows-rs",
+            env!("CARGO_PKG_VERSION"),
+            self.capture_label,
+            self.quit_label,
+            self.config_path.display()
+        );
+        let text = crate::ui::kit::text::wide(&text);
+        unsafe {
+            let _ = MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(text.as_ptr()),
+                w!("关于 window-cap"),
+                MB_OK | MB_ICONINFORMATION,
+            );
         }
     }
 

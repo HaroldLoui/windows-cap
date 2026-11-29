@@ -30,10 +30,9 @@ use crate::capture::{CaptureBackend, Frame, GdiBackend, RectI, VirtualScreen, mo
 use crate::platform::dib::Dib;
 use crate::ui::kit::dpi::scale_from_dpi;
 use crate::ui::kit::text as kit_text;
-use crate::ui::kit::theme::{
-    ACCENT_COLORREF, CARD_BG, ICON_COLORREF, OVERLAY_DARK, OVERLAY_WHITE, WINDOW_ACCENT_TEXT,
-};
+use crate::ui::kit::theme::{ACCENT_COLORREF, CARD_BG, ICON_COLORREF, OVERLAY_DARK, OVERLAY_WHITE};
 use crate::ui::kit::window;
+use crate::ui::toolbar::{LONG_ACTIONS_HEIGHT, LONG_ACTIONS_WIDTH, paint_long_actions};
 use crate::util::error::{AppError, Result};
 
 const CLASS_NAME: PCWSTR = w!("window_cap_long_shot");
@@ -76,9 +75,7 @@ struct Session {
     small_font: HFONT,
     accent: HBRUSH,
     dark: HBRUSH,
-    white: HBRUSH,
     card: HBRUSH,
-    hover_brush: HBRUSH,
     border_hwnd: HWND,
     preview_hwnd: HWND,
     layout: Layout,
@@ -98,13 +95,7 @@ impl Drop for Session {
                     let _ = DeleteObject(HGDIOBJ(font.0));
                 }
             }
-            for brush in [
-                self.accent,
-                self.dark,
-                self.white,
-                self.card,
-                self.hover_brush,
-            ] {
+            for brush in [self.accent, self.dark, self.card] {
                 if !brush.0.is_null() {
                     let _ = DeleteObject(HGDIOBJ(brush.0));
                 }
@@ -149,9 +140,7 @@ pub fn capture(area: RectI, max_height: i64) -> Result<Option<Frame>> {
         small_font: unsafe { kit_text::create_font_with_height(-((12.0 * scale) as i32).max(10)) },
         accent: unsafe { CreateSolidBrush(ACCENT_COLORREF) },
         dark: unsafe { CreateSolidBrush(OVERLAY_DARK) },
-        white: unsafe { CreateSolidBrush(OVERLAY_WHITE) },
         card: unsafe { CreateSolidBrush(CARD_BG) },
-        hover_brush: unsafe { CreateSolidBrush(COLORREF(0x0036_2E2E)) },
         border_hwnd: HWND(null_mut()),
         preview_hwnd: HWND(null_mut()),
         layout,
@@ -301,8 +290,8 @@ fn build_layout(area: RectI, host: VirtualScreen, scale: f32) -> Layout {
         RectI::new(0, 0, 0, 0)
     };
 
-    let action_width = (200.0 * scale).round() as i32;
-    let action_height = (48.0 * scale).round() as i32;
+    let action_width = (LONG_ACTIONS_WIDTH as f32 * scale).round() as i32;
+    let action_height = (LONG_ACTIONS_HEIGHT as f32 * scale).round() as i32;
     let action_x = (area.x + area.width - action_width).clamp(
         host.x + margin,
         (host.x + host.width - action_width - margin).max(host.x + margin),
@@ -733,45 +722,10 @@ impl Session {
         self.preview_dib = Some(dib);
     }
 
-    /// 绘制底部“复制 / 取消”操作条。
+    /// 绘制底部“复制 / 取消”操作条（与贴图操作条同款图标条）。
     fn paint_actions(&self, hdc: HDC, area: RectI) {
-        let scale = self.scale;
-        let panel = RECT {
-            left: area.x,
-            top: area.y,
-            right: area.x + area.width,
-            bottom: area.y + area.height,
-        };
-        unsafe {
-            let _ = FillRect(hdc, &panel, self.dark);
-            let _ = FrameRect(hdc, &panel, self.accent);
-            let buttons = action_buttons(area, scale);
-            let labels = ["复制", "取消"];
-            for (index, rect) in buttons.iter().enumerate() {
-                let brush = if index == 0 {
-                    self.accent
-                } else if self.hover == index as i32 {
-                    self.hover_brush
-                } else {
-                    self.card
-                };
-                let button = RECT {
-                    left: rect.x,
-                    top: rect.y,
-                    right: rect.x + rect.width,
-                    bottom: rect.y + rect.height,
-                };
-                let _ = FillRect(hdc, &button, brush);
-                let _ = FrameRect(hdc, &button, self.accent);
-                let mut text_rect = button;
-                let color = if index == 0 {
-                    WINDOW_ACCENT_TEXT
-                } else {
-                    ICON_COLORREF
-                };
-                kit_text::draw_text_centered(hdc, labels[index], &mut text_rect, self.font, color);
-            }
-        }
+        let hover = (self.hover >= 0).then_some(self.hover as usize);
+        paint_long_actions(hdc, area.x, area.y, self.scale, hover);
     }
 
     /// 定时抓帧并尝试拼接。
@@ -906,21 +860,12 @@ impl Session {
 }
 
 fn action_buttons(area: RectI, scale: f32) -> [RectI; 2] {
-    let padding = (8.0 * scale).round() as i32;
-    let gap = (8.0 * scale).round() as i32;
-    let button_height = area.height - padding * 2;
-    let copy_width = (90.0 * scale).round() as i32;
-    let cancel_width = (70.0 * scale).round() as i32;
-    let total = copy_width + gap + cancel_width;
-    let left = area.x + ((area.width - total) / 2).max(padding);
+    let padding = (6.0 * scale).round() as i32;
+    let gap = (4.0 * scale).round() as i32;
+    let icon = (30.0 * scale).round() as i32;
     [
-        RectI::new(left, area.y + padding, copy_width, button_height),
-        RectI::new(
-            left + copy_width + gap,
-            area.y + padding,
-            cancel_width,
-            button_height,
-        ),
+        RectI::new(area.x + padding, area.y + padding, icon, icon),
+        RectI::new(area.x + padding + icon + gap, area.y + padding, icon, icon),
     ]
 }
 

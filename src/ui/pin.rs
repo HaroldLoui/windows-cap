@@ -16,17 +16,18 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_ESCAPE,
+    VK_CONTROL, VK_ESCAPE, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextW, IsWindow, MF_SEPARATOR, MF_STRING,
-    PostMessageW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenu, ULW_ALPHA, UpdateLayeredWindow,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    EnumWindows, GetClassNameW, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, IsWindow, MF_SEPARATOR, MF_STRING, PostMessageW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenu, ULW_ALPHA, UpdateLayeredWindow, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -70,6 +71,7 @@ struct PinState {
     hint: HWND,
     zoom: HWND,
     actions: HWND,
+    opacity: u8,
 }
 
 /// 贴图操作条的运行时状态。
@@ -93,6 +95,7 @@ pub fn show(image: Frame) -> Result<()> {
             hint: HWND(null_mut()),
             zoom: HWND(null_mut()),
             actions: HWND(null_mut()),
+            opacity: 255,
         }));
         let width = (*raw_state).image.width as i32;
         let height = (*raw_state).image.height as i32;
@@ -238,12 +241,13 @@ unsafe fn update_layer(hwnd: HWND) {
         }
         let old = SelectObject(memory_dc, HGDIOBJ(bitmap.0));
 
-        // 步骤 3：按预乘 alpha 提交分层窗口。
+        // 步骤 3：按预乘 alpha 提交分层窗口；不透明度由 Alt+滚轮调整。
         let screen = GetDC(None);
+        let opacity = pin.opacity;
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: opacity,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let size = SIZE {
@@ -281,10 +285,12 @@ unsafe fn show_menu(hwnd: HWND) {
         let copy = wide("复制");
         let save = wide("保存 PNG");
         let close = wide("关闭");
+        let close_all_label = wide("关闭全部贴图");
         let _ = AppendMenuW(menu, MF_STRING, 1, PCWSTR(copy.as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(save.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 3, PCWSTR(close.as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, 4, PCWSTR(close_all_label.as_ptr()));
 
         // 弹出前先置前台，关闭后补发 WM_NULL，确保菜单及时关闭。
         let mut point = POINT::default();
@@ -307,7 +313,7 @@ unsafe fn show_menu(hwnd: HWND) {
                 let _ = clipboard::put(&pin.image);
             }
             2 => {
-                let path = files::default_path();
+                let path = pin_save_path();
                 if let Err(error) = files::save_png(&pin.image, &path) {
                     ::log::warn!("pin save failed: {error}");
                 }
@@ -315,6 +321,7 @@ unsafe fn show_menu(hwnd: HWND) {
             3 => {
                 let _ = DestroyWindow(hwnd);
             }
+            4 => close_all(),
             _ => {}
         }
     }
@@ -391,10 +398,18 @@ unsafe extern "system" fn pin_wndproc(
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
-            // 步骤 3：Ctrl+滚轮以光标为锚点缩放。
+            // 步骤 3：Ctrl+滚轮缩放，Alt+滚轮调整不透明度。
             WM_MOUSEWHEEL => {
+                let alt = GetKeyState(VK_MENU.0 as i32) < 0;
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                if ctrl && let Some(pin) = state(hwnd) {
+                if alt && let Some(pin) = state(hwnd) {
+                    let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+                    let step = if delta > 0 { 10 } else { -10 };
+                    pin.opacity = (pin.opacity as i32 + step).clamp(40, 255) as u8;
+                    update_layer(hwnd);
+                    let percent = (pin.opacity as i32 * 100 / 255).clamp(0, 100);
+                    show_toast(hwnd, &format!("不透明度 {percent}%"));
+                } else if ctrl && let Some(pin) = state(hwnd) {
                     let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                     let factor = if delta > 0 { 1.1 } else { 1.0 / 1.1 };
                     let mut rect = RECT::default();
@@ -608,7 +623,7 @@ unsafe fn pin_save(pin: HWND) {
     unsafe {
         let mut saved = false;
         if let Some(state) = state(pin) {
-            let path = files::default_path();
+            let path = pin_save_path();
             match files::save_png(&state.image, &path) {
                 Ok(_) => saved = true,
                 Err(error) => ::log::warn!("pin save failed: {error}"),
@@ -620,6 +635,68 @@ unsafe fn pin_save(pin: HWND) {
                 "已保存 PNG"
             } else {
                 "保存失败"
+            },
+        );
+    }
+}
+
+fn pin_save_path() -> std::path::PathBuf {
+    let path = crate::app::config::Config::path(None);
+    match crate::app::config::Config::load(&path) {
+        Ok(config) => files::path_in(&config.save_dir()),
+        Err(_) => files::default_path(),
+    }
+}
+
+/// 关闭当前进程创建的全部贴图。
+pub fn close_all() {
+    unsafe {
+        let pid = windows::Win32::System::Threading::GetCurrentProcessId();
+        let mut windows: Vec<HWND> = Vec::new();
+        let _ = EnumWindows(
+            Some(collect_pin_windows),
+            LPARAM(&mut windows as *mut Vec<HWND> as isize),
+        );
+        for hwnd in windows {
+            let mut owner = 0u32;
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                hwnd,
+                Some(&mut owner),
+            );
+            if owner == pid {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn collect_pin_windows(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+    let windows = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+    let mut class = [0u16; 64];
+    let length = unsafe { GetClassNameW(hwnd, &mut class) };
+    if length > 0 && String::from_utf16_lossy(&class[..length as usize]) == "window_cap_pin" {
+        windows.push(hwnd);
+    }
+    true.into()
+}
+
+/// 切换贴图鼠标穿透；操作条本身仍可点击恢复。
+unsafe fn toggle_click_through(pin: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(pin, windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE);
+        let next = style ^ (WS_EX_TRANSPARENT.0 as isize);
+        SetWindowLongPtrW(
+            pin,
+            windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
+            next,
+        );
+        let enabled = next & (WS_EX_TRANSPARENT.0 as isize) != 0;
+        show_toast(
+            pin,
+            if enabled {
+                "已开启鼠标穿透，点操作条恢复"
+            } else {
+                "已关闭鼠标穿透"
             },
         );
     }
@@ -718,7 +795,7 @@ fn action_hit(x: i32, y: i32) -> Option<usize> {
     if !(6..36).contains(&y) {
         return None;
     }
-    for index in 0..3 {
+    for index in 0..4 {
         let left = 6 + index * 34;
         if x >= left && x < left + 30 {
             return Some(index as usize);
@@ -869,7 +946,8 @@ unsafe extern "system" fn actions_wndproc(
                     match index {
                         0 => pin_copy(actions.pin),
                         1 => pin_save(actions.pin),
-                        2 => {
+                        2 => toggle_click_through(actions.pin),
+                        3 => {
                             let _ = DestroyWindow(actions.pin);
                         }
                         _ => {}

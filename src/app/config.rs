@@ -41,6 +41,8 @@ pub struct CaptureConfig {
     /// 长截图最大高度（像素）；`-1` 表示不限。
     #[serde(default = "default_long_max_height")]
     pub long_max_height: i64,
+    /// 复制后多少秒清空剪贴板；0 表示不清空。
+    pub clipboard_clear_seconds: u64,
 }
 
 /// 输出行为配置。
@@ -81,6 +83,7 @@ impl Default for CaptureConfig {
         Self {
             delay_ms: 0,
             long_max_height: default_long_max_height(),
+            clipboard_clear_seconds: 0,
         }
     }
 }
@@ -115,16 +118,12 @@ impl Default for UpdateConfig {
 }
 
 impl Config {
-    /// 配置路径：显式指定，或 `%APPDATA%\window-cap\config.toml`。
+    /// 配置路径：显式指定，或应用数据目录下的 `config.toml`。
     pub fn path(explicit: Option<&Path>) -> PathBuf {
         if let Some(path) = explicit {
             return path.to_path_buf();
         }
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("window-cap")
-            .join("config.toml")
+        crate::platform::paths::config_path()
     }
 
     /// 读取配置；缺失时创建默认，损坏时回退默认值。
@@ -191,6 +190,7 @@ impl Config {
         }
         self.capture.delay_ms = self.capture.delay_ms.min(60_000);
         self.capture.long_max_height = self.capture.long_max_height.clamp(-1, 30_000);
+        self.capture.clipboard_clear_seconds = self.capture.clipboard_clear_seconds.min(3_600);
         self
     }
 
@@ -201,9 +201,7 @@ impl Config {
 }
 
 fn resolve_dir(value: &str) -> PathBuf {
-    let home = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = crate::platform::paths::save_base();
 
     let expanded = if let Some(rest) = value.strip_prefix("%USERPROFILE%") {
         home.join(rest.trim_start_matches(['\\', '/']))

@@ -65,6 +65,8 @@ pub struct OverlayOptions {
     pub allow_pin: bool,
     /// 是否允许进入长截图模式（常驻模式为 true）。
     pub allow_long: bool,
+    /// 唤起截图前的前台窗口矩形；“截窗口”动作用。
+    pub window: Option<RectI>,
 }
 
 /// 输出行为枚举
@@ -129,6 +131,7 @@ pub fn select(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Res
             hint_monitor,
             allow_pin: options.allow_pin,
             allow_long: options.allow_long,
+            window: options.window,
             frame,
             dim,
             composed,
@@ -344,6 +347,7 @@ struct Overlay {
     hint_monitor: VirtualScreen,
     allow_pin: bool,
     allow_long: bool,
+    window: Option<RectI>,
     frame: Frame,
     dim: Dib,
     composed: Dib,
@@ -521,6 +525,7 @@ impl Overlay {
                     .unwrap_or(false),
                 can_pin: self.allow_pin,
                 can_long: self.allow_long && !self.has_shapes(),
+                can_window: self.window.is_some() && !self.has_shapes(),
             };
             toolbar = Some(Toolbar::layout(rect, host, scale, &state));
             if let Some(layout) = toolbar.as_mut() {
@@ -661,7 +666,7 @@ impl Overlay {
                 ShapeKind::Text {
                     pos: (position.0, position.1),
                     text,
-                    size: 24.0 * self.text_scale.max(1.0),
+                    size: 24.0 * (self.width / 4.0).clamp(0.75, 2.0) * self.text_scale.max(1.0),
                     max_width,
                 },
                 self.color,
@@ -940,7 +945,7 @@ impl Overlay {
         let Some(toolbar) = &self.toolbar else {
             return;
         };
-        let text = tooltip_text(action);
+        let text = tooltip_text(action, self.tool);
         if text.is_empty() {
             return;
         }
@@ -1273,7 +1278,7 @@ impl Overlay {
             Tool::Mosaic if moved => Some(ShapeKind::Mosaic {
                 a: drag.start,
                 b: drag.current,
-                block: 12,
+                block: (self.width * 2.0).round().max(4.0) as u32,
             }),
             Tool::Step => Some(ShapeKind::Step {
                 center: drag.current,
@@ -1316,7 +1321,7 @@ impl Overlay {
                 client,
                 position,
                 scale,
-                24.0 * scale,
+                24.0 * (self.width / 4.0).clamp(0.75, 2.0) * scale,
                 &self.composed,
             ) {
                 Ok(editor) => {
@@ -1421,6 +1426,14 @@ impl Overlay {
             }
             ToolbarAction::LongShot => {
                 self.long_shot();
+                return;
+            }
+            ToolbarAction::Window => {
+                if let Some(rect) = self.window {
+                    self.selection.set_selection(rect);
+                    self.refresh_toolbar();
+                    self.invalidate();
+                }
                 return;
             }
             ToolbarAction::Cancel => {
@@ -2046,7 +2059,7 @@ fn argb_to_colorref(argb: u32) -> COLORREF {
 }
 
 /// 返回工具栏动作的提示文字。
-fn tooltip_text(action: ToolbarAction) -> String {
+fn tooltip_text(action: ToolbarAction, tool: Tool) -> String {
     match action {
         ToolbarAction::Tool(tool) => format!(
             "{} ({})",
@@ -2055,10 +2068,17 @@ fn tooltip_text(action: ToolbarAction) -> String {
         ),
         ToolbarAction::Color(_) => "颜色".to_string(),
         ToolbarAction::Width(delta) => {
-            if delta < 0 {
-                "线宽 −".to_string()
+            let label = if tool == Tool::Text {
+                "字号"
+            } else if tool == Tool::Mosaic {
+                "马赛克大小"
             } else {
-                "线宽 +".to_string()
+                "线宽"
+            };
+            if delta < 0 {
+                format!("{label} −")
+            } else {
+                format!("{label} +")
             }
         }
         ToolbarAction::Undo => "撤销 (Ctrl+Z)".to_string(),
@@ -2066,6 +2086,7 @@ fn tooltip_text(action: ToolbarAction) -> String {
         ToolbarAction::Copy => "复制 (Ctrl+C)".to_string(),
         ToolbarAction::Pin => "贴图".to_string(),
         ToolbarAction::LongShot => "长截图".to_string(),
+        ToolbarAction::Window => "截窗口".to_string(),
         ToolbarAction::Save => "保存 (Ctrl+S)".to_string(),
         ToolbarAction::Cancel => "关闭 (Esc)".to_string(),
         ToolbarAction::Noop => String::new(),

@@ -28,6 +28,11 @@ pub enum TrayCommand {
     Capture,
     DelayedCapture,
     Settings,
+    OpenConfig,
+    OpenLogs,
+    OpenScreenshots,
+    About,
+    CloseAllPins,
     ToggleAutostart,
     DownloadUpdate,
     Quit,
@@ -39,9 +44,14 @@ impl TrayCommand {
             Self::Capture => 1,
             Self::DelayedCapture => 2,
             Self::Settings => 3,
-            Self::ToggleAutostart => 4,
-            Self::DownloadUpdate => 5,
-            Self::Quit => 6,
+            Self::OpenConfig => 4,
+            Self::OpenLogs => 5,
+            Self::OpenScreenshots => 6,
+            Self::About => 7,
+            Self::CloseAllPins => 8,
+            Self::ToggleAutostart => 9,
+            Self::DownloadUpdate => 10,
+            Self::Quit => 11,
         }
     }
 
@@ -50,9 +60,14 @@ impl TrayCommand {
             1 => Some(Self::Capture),
             2 => Some(Self::DelayedCapture),
             3 => Some(Self::Settings),
-            4 => Some(Self::ToggleAutostart),
-            5 => Some(Self::DownloadUpdate),
-            6 => Some(Self::Quit),
+            4 => Some(Self::OpenConfig),
+            5 => Some(Self::OpenLogs),
+            6 => Some(Self::OpenScreenshots),
+            7 => Some(Self::About),
+            8 => Some(Self::CloseAllPins),
+            9 => Some(Self::ToggleAutostart),
+            10 => Some(Self::DownloadUpdate),
+            11 => Some(Self::Quit),
             _ => None,
         }
     }
@@ -100,6 +115,32 @@ fn menu_entries(
         });
     }
     entries.extend([
+        MenuEntry::Separator,
+        MenuEntry::Item {
+            id: TrayCommand::OpenConfig.id(),
+            label: "打开配置".to_string(),
+            checked: false,
+        },
+        MenuEntry::Item {
+            id: TrayCommand::OpenLogs.id(),
+            label: "打开日志目录".to_string(),
+            checked: false,
+        },
+        MenuEntry::Item {
+            id: TrayCommand::OpenScreenshots.id(),
+            label: "打开截图目录".to_string(),
+            checked: false,
+        },
+        MenuEntry::Item {
+            id: TrayCommand::About.id(),
+            label: "关于".to_string(),
+            checked: false,
+        },
+        MenuEntry::Item {
+            id: TrayCommand::CloseAllPins.id(),
+            label: "关闭全部贴图".to_string(),
+            checked: false,
+        },
         MenuEntry::Separator,
         MenuEntry::Item {
             id: TrayCommand::ToggleAutostart.id(),
@@ -323,20 +364,21 @@ mod tests {
     }
 
     #[test]
-    fn menu_drops_last_region_and_config_entries() {
+    fn menu_contains_open_and_about_entries() {
         let labels = menu_labels(false, None);
         assert!(labels.iter().any(|label| label.starts_with("截图")));
         assert!(labels.iter().any(|label| label == "延迟 3 秒截图"));
         assert!(labels.iter().any(|label| label == "设置..."));
+        assert!(labels.iter().any(|label| label == "打开配置"));
+        assert!(labels.iter().any(|label| label == "打开日志目录"));
+        assert!(labels.iter().any(|label| label == "打开截图目录"));
+        assert!(labels.iter().any(|label| label == "关于"));
+        assert!(labels.iter().any(|label| label == "关闭全部贴图"));
         assert!(labels.iter().any(|label| label == "开机自启"));
         assert_eq!(labels.last().map(String::as_str), Some("退出"));
 
-        for removed in ["上次选区", "重新加载配置", "打开配置文件"] {
-            assert!(
-                !labels.iter().any(|label| label.contains(removed)),
-                "托盘菜单不应再包含「{removed}」"
-            );
-        }
+        assert!(!labels.iter().any(|label| label.contains("重新加载配置")));
+        assert!(!labels.iter().any(|label| label.contains("上次选区")));
     }
 
     #[test]
@@ -352,7 +394,7 @@ mod tests {
                 ids.push(id);
             }
         }
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), 10);
     }
 
     #[test]

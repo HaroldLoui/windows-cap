@@ -2,8 +2,8 @@
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -68,6 +68,27 @@ pub fn put(frame: &Frame) -> Result<()> {
     Err(last_error
         .map(AppError::from)
         .unwrap_or_else(|| AppError::msg("剪贴板被其他程序占用")))
+}
+
+/// 在 `seconds` 秒后清空剪贴板；若期间用户复制了别的内容则保留。
+pub fn schedule_clear(seconds: u64) {
+    if seconds == 0 {
+        return;
+    }
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        if unsafe { GetClipboardSequenceNumber() } != sequence {
+            return;
+        }
+        unsafe {
+            if OpenClipboard(None).is_ok() {
+                let _ = EmptyClipboard();
+                let _ = CloseClipboard();
+                ::log::info!("剪贴板已按配置自动清空");
+            }
+        }
+    });
 }
 
 /// 把文本以 `CF_UNICODETEXT` 放入剪贴板（取色复制用）。

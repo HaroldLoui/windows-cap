@@ -21,8 +21,11 @@ use crate::ui::kit::theme::{
     PANEL_BG, PANEL_BORDER, SEPARATOR,
 };
 
-pub const PIN_ACTIONS_WIDTH: i32 = 110;
+pub const PIN_ACTIONS_WIDTH: i32 = 144;
 pub const PIN_ACTIONS_HEIGHT: i32 = 42;
+/// 长截图底部操作条：复制 + 关闭，和贴图操作条同款。
+pub const LONG_ACTIONS_WIDTH: i32 = 76;
+pub const LONG_ACTIONS_HEIGHT: i32 = 42;
 
 /// 标注工具。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +99,7 @@ pub enum ToolbarAction {
     Redo,
     Pin,
     LongShot,
+    Window,
     Copy,
     Save,
     Cancel,
@@ -123,6 +127,7 @@ pub struct ToolbarState {
     pub can_redo: bool,
     pub can_pin: bool,
     pub can_long: bool,
+    pub can_window: bool,
 }
 
 /// 内置矢量图标。
@@ -133,9 +138,11 @@ enum Icon {
     Redo,
     Pin,
     LongShot,
+    Window,
     Copy,
     Save,
     Close,
+    ClickThrough,
     Minus,
     Plus,
 }
@@ -183,6 +190,9 @@ impl Toolbar {
         }
         if state.can_long {
             pin_actions.push((Icon::LongShot, ToolbarAction::LongShot, true));
+        }
+        if state.can_window {
+            pin_actions.push((Icon::Window, ToolbarAction::Window, true));
         }
         pin_actions.push((Icon::Copy, ToolbarAction::Copy, true));
         pin_actions.push((Icon::Save, ToolbarAction::Save, true));
@@ -571,6 +581,39 @@ fn place_panel(
 
 /// 绘制贴图窗口外侧的复制、保存与关闭操作条。
 pub fn paint_pin_actions(hdc: HDC, hover: Option<usize>) {
+    paint_action_icons(
+        hdc,
+        0.0,
+        0.0,
+        1.0,
+        PIN_ACTIONS_WIDTH,
+        &[Icon::Copy, Icon::Save, Icon::ClickThrough, Icon::Close],
+        hover,
+    );
+}
+
+/// 绘制长截图底部的复制 + 关闭操作条，视觉与贴图操作条一致。
+pub fn paint_long_actions(hdc: HDC, x: i32, y: i32, scale: f32, hover: Option<usize>) {
+    paint_action_icons(
+        hdc,
+        x as f32,
+        y as f32,
+        scale,
+        LONG_ACTIONS_WIDTH,
+        &[Icon::Copy, Icon::Close],
+        hover,
+    );
+}
+
+fn paint_action_icons(
+    hdc: HDC,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+    width: i32,
+    icons: &[Icon],
+    hover: Option<usize>,
+) {
     let _ = render::init();
     unsafe {
         let mut graphics: *mut GpGraphics = null_mut();
@@ -578,13 +621,15 @@ pub fn paint_pin_actions(hdc: HDC, hover: Option<usize>) {
             return;
         }
         let _ = GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-        let s = 1.0;
-        let width = PIN_ACTIONS_WIDTH as f32;
-        let height = PIN_ACTIONS_HEIGHT as f32;
+        let s = scale;
+        let width = width as f32 * s;
+        let height = 42.0 * s;
+        let panel_x = origin_x + s;
+        let panel_y = origin_y + s;
         fill_rounded(
             graphics,
-            s,
-            s,
+            panel_x,
+            panel_y,
             width - 2.0 * s,
             height - 2.0 * s,
             10.0 * s,
@@ -592,26 +637,35 @@ pub fn paint_pin_actions(hdc: HDC, hover: Option<usize>) {
         );
         stroke_rounded(
             graphics,
-            s,
-            s,
+            panel_x,
+            panel_y,
             width - 2.0 * s,
             height - 2.0 * s,
             10.0 * s,
             PANEL_BORDER,
             s,
         );
-        let icons = [Icon::Copy, Icon::Save, Icon::Close];
         for (index, icon) in icons.iter().enumerate() {
-            let left = 6.0 * s + index as f32 * 34.0 * s;
-            let top = 6.0 * s;
+            let left = origin_x + 6.0 * s + index as f32 * 34.0 * s;
+            let top = origin_y + 6.0 * s;
             if hover == Some(index) {
-                let background = if index == 2 { CLOSE_HOVER } else { HOVER_BG };
+                let background = if matches!(icon, Icon::Close) {
+                    CLOSE_HOVER
+                } else {
+                    HOVER_BG
+                };
                 fill_rounded(graphics, left, top, 30.0 * s, 30.0 * s, 7.0 * s, background);
             }
-            let color = if index == 2 { CLOSE_COLOR } else { ICON_COLOR };
-            let (offset_x, offset_y) = match index {
-                0 => (5.0, 7.0),
-                1 => (6.0, 6.5),
+            let color = if matches!(icon, Icon::Close) {
+                CLOSE_COLOR
+            } else {
+                ICON_COLOR
+            };
+            let (offset_x, offset_y) = match icon {
+                Icon::Copy => (5.0, 7.0),
+                Icon::Save => (6.0, 6.5),
+                Icon::ClickThrough => (5.0, 5.0),
+                Icon::Close => (6.0, 6.0),
                 _ => (6.0, 6.0),
             };
             draw_icon(
@@ -889,6 +943,28 @@ unsafe fn draw_icon(graphics: *mut GpGraphics, icon: Icon, x: f32, y: f32, s: f3
                     u(1.4),
                 );
             }
+            Icon::Window => {
+                stroke_rect(
+                    graphics,
+                    x + u(2.0),
+                    y + u(3.0),
+                    u(14.0),
+                    u(12.0),
+                    color,
+                    u(1.4),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(2.0),
+                    y + u(7.0),
+                    x + u(16.0),
+                    y + u(7.0),
+                    color,
+                    u(1.2),
+                );
+                fill_rounded(graphics, x + u(5.0), y + u(4.5), u(2.0), u(1.5), 0.5, color);
+                fill_rounded(graphics, x + u(8.5), y + u(4.5), u(2.0), u(1.5), 0.5, color);
+            }
             Icon::Copy => {
                 stroke_rect(
                     graphics,
@@ -973,6 +1049,40 @@ unsafe fn draw_icon(graphics: *mut GpGraphics, icon: Icon, x: f32, y: f32, s: f3
                     u(1.6),
                 );
             }
+            Icon::ClickThrough => {
+                stroke_polygon(
+                    graphics,
+                    &[
+                        p(3.0, 2.0),
+                        p(3.0, 15.0),
+                        p(7.0, 11.0),
+                        p(10.0, 17.0),
+                        p(13.0, 15.0),
+                        p(10.0, 9.0),
+                        p(16.0, 8.0),
+                    ],
+                    color,
+                    u(1.4),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(12.0),
+                    y + u(3.0),
+                    x + u(17.0),
+                    y + u(3.0),
+                    color,
+                    u(1.2),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(12.0),
+                    y + u(5.5),
+                    x + u(16.0),
+                    y + u(5.5),
+                    color,
+                    u(1.2),
+                );
+            }
             Icon::Close => {
                 stroke_line(
                     graphics,
@@ -1041,6 +1151,7 @@ mod tests {
             can_redo: false,
             can_pin: true,
             can_long: true,
+            can_window: true,
         }
     }
 
@@ -1127,6 +1238,7 @@ mod tests {
             ToolbarAction::Copy,
             ToolbarAction::Pin,
             ToolbarAction::LongShot,
+            ToolbarAction::Window,
             ToolbarAction::Save,
             ToolbarAction::Cancel,
             ToolbarAction::Width(-1),

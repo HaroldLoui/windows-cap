@@ -2,6 +2,7 @@
 
 pub mod gdi;
 pub mod stitch;
+pub mod window;
 
 use std::mem::size_of;
 

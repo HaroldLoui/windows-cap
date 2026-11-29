@@ -125,10 +125,7 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 fn log_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
-    let dir = base.join("window-cap").join("logs");
-    fs::create_dir_all(&dir).ok()?;
-    Some(dir)
+    crate::platform::paths::log_dir()
 }
 
 fn open_file(path: &Path) -> Option<File> {

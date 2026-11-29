@@ -13,7 +13,7 @@ use crate::util::error::{AppError, Result};
     name = "window-cap",
     version,
     about = "Windows 截图与标注工具（Flameshot 风格）",
-    long_about = "用法：\n  window-cap                 常驻：托盘 + 全局热键\n  window-cap --capture ...   无 UI 采集\n  window-cap --selftest      自检\n\n配置：%APPDATA%\\window-cap\\config.toml"
+    long_about = "用法：\n  window-cap                 常驻：托盘 + 全局热键\n  window-cap --capture ...   无 UI 采集\n  window-cap --selftest      自检\n\n配置：%APPDATA%\\window-cap\\config.toml（exe 旁放 portable.txt 则跟随 exe）"
 )]
 pub struct Cli {
     /// 常驻模式：全局热键 + 托盘（默认）

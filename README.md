@@ -107,7 +107,8 @@ window-cap.exe --selftest      # 环境/采集/剪贴板/落盘自检
 
 ## 配置
 
-路径：`%APPDATA%\window-cap\config.toml`（首次运行自动生成）。
+路径：`%APPDATA%\window-cap\config.toml`（首次运行自动生成）。  
+便携模式：exe 旁放一个 `portable.txt`，配置、日志和相对保存目录都跟随 exe，不写 `%APPDATA%` / `%LOCALAPPDATA%`。
 
 ```toml
 [hotkey]
@@ -120,6 +121,7 @@ save_dir = "Pictures/Screenshots"
 [capture]
 delay_ms = 0
 long_max_height = 10000
+clipboard_clear_seconds = 0
 
 [update]
 check_on_start = true
