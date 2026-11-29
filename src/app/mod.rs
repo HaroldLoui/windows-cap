@@ -28,7 +28,20 @@ pub fn run() -> Result<()> {
         log::set_max_level(log::LevelFilter::Debug);
     }
 
-    match parsed.command {
+    let command = parsed.command;
+    // 常驻实例存在时，把 CLI 采集请求转交过去，复用它的配置与托盘。
+    if matches!(command, cli::Command::Capture(_)) {
+        let instance = single_instance::SingleInstance::acquire()?;
+        if instance.already_running() {
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            if !args.is_empty() && single_instance::forward_to_existing(&args) {
+                log::info!("已把采集请求转交给运行中的 window-cap");
+                return Ok(());
+            }
+        }
+    }
+
+    match command {
         cli::Command::Resident { config } => {
             let log_dir = crate::util::log::dir();
             if let Some(previous) = crate::util::crash::take_previous_session(log_dir.as_deref()) {
