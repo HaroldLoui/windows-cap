@@ -92,8 +92,8 @@ fn draw_kind(graphics: *mut GpGraphics, shape: &Shape) -> Result<()> {
                 let _ = GdipDeletePen(pen);
                 check(status, "GdipDrawLine")?;
             }
-            ShapeKind::Arrow { a, b, filled } => {
-                // 实心三角箭头：主线只画到箭头底边中心；开放箭头直接画到尖端。
+            ShapeKind::Arrow { a, b } => {
+                // 实心三角箭头：主线只画到箭头底边中心，避免尖端出现两段线拼接感。
                 let (p1, p2) = arrow_head(*a, *b, width);
                 let base = ((p1.0 + p2.0) / 2.0, (p1.1 + p2.1) / 2.0);
                 let mut pen: *mut GpPen = null_mut();
@@ -101,50 +101,32 @@ fn draw_kind(graphics: *mut GpGraphics, shape: &Shape) -> Result<()> {
                     GdipCreatePen1(color, width, UnitPixel, &mut pen),
                     "GdipCreatePen1",
                 )?;
-                let end = if *filled {
-                    base
-                } else {
-                    (b.0 as f32, b.1 as f32)
-                };
-                let status = GdipDrawLine(graphics, pen, a.0 as f32, a.1 as f32, end.0, end.1);
+                let status = GdipDrawLine(graphics, pen, a.0 as f32, a.1 as f32, base.0, base.1);
                 let _ = GdipDeletePen(pen);
                 check(status, "GdipDrawLine")?;
 
-                if *filled {
-                    let mut brush: *mut GpSolidFill = null_mut();
-                    check(
-                        GdipCreateSolidFill(color, &mut brush),
-                        "GdipCreateSolidFill",
-                    )?;
-                    let points = [
-                        PointF {
-                            X: b.0 as f32,
-                            Y: b.1 as f32,
-                        },
-                        PointF { X: p1.0, Y: p1.1 },
-                        PointF { X: p2.0, Y: p2.1 },
-                    ];
-                    let status = GdipFillPolygon(
-                        graphics,
-                        brush as *mut GpBrush,
-                        points.as_ptr(),
-                        3,
-                        FillModeAlternate,
-                    );
-                    let _ = GdipDeleteBrush(brush as *mut GpBrush);
-                    check(status, "GdipFillPolygon")?;
-                } else {
-                    let mut pen: *mut GpPen = null_mut();
-                    check(
-                        GdipCreatePen1(color, width, UnitPixel, &mut pen),
-                        "GdipCreatePen1",
-                    )?;
-                    let status = GdipDrawLine(graphics, pen, b.0 as f32, b.1 as f32, p1.0, p1.1);
-                    let status2 = GdipDrawLine(graphics, pen, b.0 as f32, b.1 as f32, p2.0, p2.1);
-                    let _ = GdipDeletePen(pen);
-                    check(status, "GdipDrawLine")?;
-                    check(status2, "GdipDrawLine")?;
-                }
+                let mut brush: *mut GpSolidFill = null_mut();
+                check(
+                    GdipCreateSolidFill(color, &mut brush),
+                    "GdipCreateSolidFill",
+                )?;
+                let points = [
+                    PointF {
+                        X: b.0 as f32,
+                        Y: b.1 as f32,
+                    },
+                    PointF { X: p1.0, Y: p1.1 },
+                    PointF { X: p2.0, Y: p2.1 },
+                ];
+                let status = GdipFillPolygon(
+                    graphics,
+                    brush as *mut GpBrush,
+                    points.as_ptr(),
+                    3,
+                    FillModeAlternate,
+                );
+                let _ = GdipDeleteBrush(brush as *mut GpBrush);
+                check(status, "GdipFillPolygon")?;
             }
             ShapeKind::Rect { a, b } => {
                 let mut pen: *mut GpPen = null_mut();

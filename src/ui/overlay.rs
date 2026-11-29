@@ -141,7 +141,6 @@ pub fn select(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Res
             color: COLORS[0],
             width: 4.0,
             highlight_alpha: 0x80,
-            arrow_filled: true,
             text_background: 0,
             drag: None,
             text_editor: None,
@@ -362,7 +361,6 @@ struct Overlay {
     color: u32,
     width: f32,
     highlight_alpha: u8,
-    arrow_filled: bool,
     text_background: u32,
     drag: Option<Drag>,
     text_editor: Option<TextEditor>,
@@ -539,8 +537,7 @@ impl Overlay {
                 can_long: self.allow_long && !self.has_shapes(),
                 can_window: self.window.is_some() && !self.has_shapes(),
                 can_region: !self.has_shapes(),
-                arrow_filled: self.arrow_filled,
-                text_background: self.text_background != 0,
+                text_background: self.text_background,
             };
             toolbar = Some(Toolbar::layout(rect, host, scale, &state));
             if let Some(layout) = toolbar.as_mut() {
@@ -1392,7 +1389,6 @@ impl Overlay {
             Tool::Arrow if moved => Some(ShapeKind::Arrow {
                 a: drag.start,
                 b: drag.current,
-                filled: self.arrow_filled,
             }),
             Tool::Rect if moved => Some(ShapeKind::Rect {
                 a: drag.start,
@@ -1545,9 +1541,6 @@ impl Overlay {
                     0x80 => 0xC0,
                     _ => 0x40,
                 };
-            }
-            ToolbarAction::ArrowStyle => {
-                self.arrow_filled = !self.arrow_filled;
             }
             ToolbarAction::TextBackground => {
                 self.text_background = match self.text_background {
@@ -2238,7 +2231,6 @@ fn tooltip_text(action: ToolbarAction, tool: Tool) -> String {
         ToolbarAction::LongShot => "长截图".to_string(),
         ToolbarAction::Window => "截窗口".to_string(),
         ToolbarAction::HighlightAlpha => "高亮透明度".to_string(),
-        ToolbarAction::ArrowStyle => "箭头样式（实心/开放）".to_string(),
         ToolbarAction::TextBackground => "文字背景".to_string(),
         ToolbarAction::RegionInput => "精确选区 x,y,w,h".to_string(),
         ToolbarAction::Save => "保存 (Ctrl+S)".to_string(),

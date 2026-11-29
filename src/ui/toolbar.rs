@@ -101,7 +101,6 @@ pub enum ToolbarAction {
     LongShot,
     Window,
     HighlightAlpha,
-    ArrowStyle,
     TextBackground,
     RegionInput,
     Copy,
@@ -133,8 +132,7 @@ pub struct ToolbarState {
     pub can_long: bool,
     pub can_window: bool,
     pub can_region: bool,
-    pub arrow_filled: bool,
-    pub text_background: bool,
+    pub text_background: u32,
 }
 
 /// 内置矢量图标。
@@ -147,9 +145,6 @@ enum Icon {
     LongShot,
     Window,
     HighlightAlpha,
-    ArrowStyle,
-    ArrowStyleOpen,
-    TextBackground,
     RegionInput,
     Copy,
     Save,
@@ -166,6 +161,7 @@ struct Button {
     icon: Option<Icon>,
     swatch: Option<u32>,
     label: Option<String>,
+    background: Option<u32>,
     enabled: bool,
     active: bool,
 }
@@ -216,20 +212,17 @@ impl Toolbar {
         let colors_width = 8 * cell + 7 * gap;
         let width_controls = cell + gap + (40.0 * scale) as i32 + gap + cell;
         let style = match state.tool {
-            Tool::Highlight => Some((Icon::HighlightAlpha, ToolbarAction::HighlightAlpha, false)),
-            Tool::Arrow => Some((
-                if state.arrow_filled {
-                    Icon::ArrowStyle
-                } else {
-                    Icon::ArrowStyleOpen
-                },
-                ToolbarAction::ArrowStyle,
-                !state.arrow_filled,
+            Tool::Highlight => Some((
+                Some(Icon::HighlightAlpha),
+                ToolbarAction::HighlightAlpha,
+                false,
+                None,
             )),
             Tool::Text => Some((
-                Icon::TextBackground,
+                None,
                 ToolbarAction::TextBackground,
-                state.text_background,
+                false,
+                (state.text_background != 0).then_some(state.text_background),
             )),
             _ => None,
         };
@@ -269,6 +262,7 @@ impl Toolbar {
                 icon: Some(Icon::Tool(tool)),
                 swatch: None,
                 label: None,
+                background: None,
                 enabled: true,
                 active: state.tool == tool,
             });
@@ -284,6 +278,7 @@ impl Toolbar {
                 icon: Some(icon),
                 swatch: None,
                 label: None,
+                background: None,
                 enabled,
                 active: false,
             });
@@ -300,6 +295,7 @@ impl Toolbar {
                 icon: None,
                 swatch: Some(color),
                 label: None,
+                background: None,
                 enabled: true,
                 active: state.color == color,
             });
@@ -315,6 +311,7 @@ impl Toolbar {
             icon: Some(Icon::Minus),
             swatch: None,
             label: None,
+            background: None,
             enabled: state.width > 1.0,
             active: false,
         });
@@ -326,6 +323,7 @@ impl Toolbar {
             icon: None,
             swatch: None,
             label: Some(format!("{:.0}", state.width)),
+            background: None,
             enabled: true,
             active: false,
         });
@@ -336,17 +334,19 @@ impl Toolbar {
             icon: Some(Icon::Plus),
             swatch: None,
             label: None,
+            background: None,
             enabled: state.width < 40.0,
             active: false,
         });
         x += cell + gap;
-        if let Some((style_icon, style_action, style_active)) = style {
+        if let Some((style_icon, style_action, style_active, style_background)) = style {
             buttons.push(Button {
                 rect: RectI::new(x, row2_y, cell, cell),
                 action: style_action,
-                icon: Some(style_icon),
+                icon: style_icon,
                 swatch: None,
                 label: None,
+                background: style_background,
                 enabled: true,
                 active: style_active,
             });
@@ -506,7 +506,29 @@ impl Toolbar {
                     continue;
                 }
 
-                if button.active {
+                if let Some(background) = button.background {
+                    fill_rounded(
+                        graphics,
+                        rect.x as f32,
+                        rect.y as f32,
+                        rect.width as f32,
+                        rect.height as f32,
+                        8.0 * s,
+                        background,
+                    );
+                    // 自定义底色按钮加一圈细边，深色/浅色都能看出可点击。
+                    let border = if hc { 0xFFFF_FFFF } else { PANEL_BORDER };
+                    stroke_rounded(
+                        graphics,
+                        rect.x as f32,
+                        rect.y as f32,
+                        rect.width as f32,
+                        rect.height as f32,
+                        8.0 * s,
+                        border,
+                        1.0 * s,
+                    );
+                } else if button.active {
                     fill_rounded(
                         graphics,
                         rect.x as f32,
@@ -1161,73 +1183,6 @@ unsafe fn draw_icon(graphics: *mut GpGraphics, icon: Icon, x: f32, y: f32, s: f3
                 );
                 fill_rounded(graphics, x + u(6.0), y + u(6.0), u(6.0), u(6.0), 1.0, color);
             }
-            Icon::ArrowStyleOpen => {
-                stroke_line(
-                    graphics,
-                    x + u(3.0),
-                    y + u(15.0),
-                    x + u(14.0),
-                    y + u(4.0),
-                    color,
-                    u(1.6),
-                );
-                stroke_lines(
-                    graphics,
-                    &[p(7.0, 4.0), p(14.0, 4.0), p(14.0, 11.0)],
-                    color,
-                    u(1.6),
-                );
-            }
-            Icon::ArrowStyle => {
-                stroke_line(
-                    graphics,
-                    x + u(3.0),
-                    y + u(15.0),
-                    x + u(12.0),
-                    y + u(6.0),
-                    color,
-                    u(1.6),
-                );
-                fill_polygon(graphics, &[p(15.0, 3.0), p(8.0, 4.5), p(13.5, 10.0)], color);
-            }
-            Icon::TextBackground => {
-                stroke_rect(
-                    graphics,
-                    x + u(2.0),
-                    y + u(3.0),
-                    u(14.0),
-                    u(12.0),
-                    color,
-                    u(1.3),
-                );
-                stroke_line(
-                    graphics,
-                    x + u(6.0),
-                    y + u(5.0),
-                    x + u(6.0),
-                    y + u(13.0),
-                    color,
-                    u(1.4),
-                );
-                stroke_line(
-                    graphics,
-                    x + u(6.0),
-                    y + u(5.0),
-                    x + u(12.0),
-                    y + u(5.0),
-                    color,
-                    u(1.4),
-                );
-                stroke_line(
-                    graphics,
-                    x + u(9.0),
-                    y + u(5.0),
-                    x + u(9.0),
-                    y + u(13.0),
-                    color,
-                    u(1.4),
-                );
-            }
             Icon::RegionInput => {
                 stroke_rect(
                     graphics,
@@ -1327,8 +1282,7 @@ mod tests {
             can_long: true,
             can_window: true,
             can_region: true,
-            arrow_filled: true,
-            text_background: false,
+            text_background: 0,
         }
     }
 

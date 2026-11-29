@@ -20,7 +20,7 @@ Windows 截图与标注工具，使用 Rust + [`windows-rs`](https://github.com/
 - **输出**：复制到剪贴板（CF_DIB）、PNG 原子写入
 - **常驻**：托盘菜单、全局热键、单实例、配置（自动重载）、开机自启、延迟截图
 - **截窗口**：选区工具栏“窗口”吸附前台窗口；`--window` 可直接采集
-- **标注增强**：马赛克粗细、荧光笔透明度、箭头实心/开放、文字字号/背景/双击编辑
+- **标注增强**：马赛克粗细、荧光笔透明度、箭头粗细、文字字号/背景/双击编辑
 - **贴图增强**：不透明度、鼠标穿透、保存目录、关闭全部
 - **便携模式**：exe 旁放 `portable.txt`，配置/日志/截图跟随 exe
 - **安装/更新**：MSI 按用户安装、GitHub Release 自动检查更新并下载安装
@@ -42,8 +42,8 @@ Windows 截图与标注工具，使用 Rust + [`windows-rs`](https://github.com/
 - 当前版本：[`v1.0.0`](https://github.com/HaroldLoui/windows-cap/releases/tag/v1.0.0)
   - 便携版 `window-cap-1.0.0-portable.zip`，解压后运行 `window-cap.exe`
   - 安装版 `window-cap-1.0.0.msi`，按当前用户安装（无需管理员）
-- 便携包 SHA256：`422295e4826a88a3b6dd3582c7ab529565d81f0430fb913a86916d919dad3afb`
-- MSI SHA256：`421274ea201bdafb1d3daa95798d59c4478cee7b81f0b38b93b4d465e7f88a03`
+- 便携包 SHA256：`e5ad9753becaded329e393f8b381744e0c33c5a58d2b98608ad2c70acd34232b`
+- MSI SHA256：`2f9c3ee58b268086da0b97d5aee95eba474c9e37842d79a849716a17746d1857`
 
 ### 从源码构建
 
