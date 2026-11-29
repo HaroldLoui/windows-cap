@@ -667,12 +667,16 @@ unsafe fn save_settings(hwnd: HWND) -> bool {
         };
         let capture = hotkey::value(settings.capture);
         let quit = hotkey::value(settings.quit);
-        if Hotkey::parse(&capture).is_err() {
+        let Ok(capture_hotkey) = Hotkey::parse(&capture) else {
             message_box(hwnd, "截图热键格式无效，例如 Ctrl+Alt+A");
             return false;
-        }
-        if Hotkey::parse(&quit).is_err() {
+        };
+        let Ok(quit_hotkey) = Hotkey::parse(&quit) else {
             message_box(hwnd, "退出热键格式无效，例如 Ctrl+Alt+Q");
+            return false;
+        };
+        if capture_hotkey == quit_hotkey {
+            message_box(hwnd, "截图热键和退出热键不能相同");
             return false;
         }
         let save_dir = read_text(settings.save_dir).trim().to_string();

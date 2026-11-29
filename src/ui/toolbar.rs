@@ -100,6 +100,8 @@ pub enum ToolbarAction {
     Pin,
     LongShot,
     Window,
+    HighlightAlpha,
+    ArrowStyle,
     Copy,
     Save,
     Cancel,
@@ -139,6 +141,8 @@ enum Icon {
     Pin,
     LongShot,
     Window,
+    HighlightAlpha,
+    ArrowStyle,
     Copy,
     Save,
     Close,
@@ -200,10 +204,16 @@ impl Toolbar {
         let actions_width = pin_actions.len() as i32 * cell + (pin_actions.len() as i32 - 1) * gap;
         let colors_width = 8 * cell + 7 * gap;
         let width_controls = cell + gap + (40.0 * scale) as i32 + gap + cell;
+        let style = match state.tool {
+            Tool::Highlight => Some((Icon::HighlightAlpha, ToolbarAction::HighlightAlpha)),
+            Tool::Arrow => Some((Icon::ArrowStyle, ToolbarAction::ArrowStyle)),
+            _ => None,
+        };
+        let style_width = if style.is_some() { cell + gap } else { 0 };
         let divider_width = separator_margin * 2 + 1;
 
         let row1_width = tools_width + divider_width + actions_width;
-        let row2_width = colors_width + divider_width + width_controls;
+        let row2_width = colors_width + divider_width + width_controls + style_width;
         let panel_width = row1_width.max(row2_width) + pad * 2;
         let panel_height = pad * 2 + cell * 2 + gap;
 
@@ -305,6 +315,18 @@ impl Toolbar {
             enabled: state.width < 40.0,
             active: false,
         });
+        x += cell + gap;
+        if let Some((style_icon, style_action)) = style {
+            buttons.push(Button {
+                rect: RectI::new(x, row2_y, cell, cell),
+                action: style_action,
+                icon: Some(style_icon),
+                swatch: None,
+                label: None,
+                enabled: true,
+                active: false,
+            });
+        }
 
         Self {
             rect: panel,
@@ -1081,6 +1103,35 @@ unsafe fn draw_icon(graphics: *mut GpGraphics, icon: Icon, x: f32, y: f32, s: f3
                     y + u(5.5),
                     color,
                     u(1.2),
+                );
+            }
+            Icon::HighlightAlpha => {
+                stroke_ellipse(
+                    graphics,
+                    x + u(3.0),
+                    y + u(3.0),
+                    u(12.0),
+                    u(12.0),
+                    color,
+                    u(1.3),
+                );
+                fill_rounded(graphics, x + u(6.0), y + u(6.0), u(6.0), u(6.0), 1.0, color);
+            }
+            Icon::ArrowStyle => {
+                stroke_line(
+                    graphics,
+                    x + u(3.0),
+                    y + u(15.0),
+                    x + u(14.0),
+                    y + u(4.0),
+                    color,
+                    u(1.6),
+                );
+                stroke_lines(
+                    graphics,
+                    &[p(7.0, 4.0), p(14.0, 4.0), p(14.0, 11.0)],
+                    color,
+                    u(1.6),
                 );
             }
             Icon::Close => {

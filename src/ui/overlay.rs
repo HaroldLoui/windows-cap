@@ -140,6 +140,8 @@ pub fn select(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Res
             tool: Tool::Select,
             color: COLORS[0],
             width: 4.0,
+            highlight_alpha: 0x80,
+            arrow_filled: true,
             drag: None,
             text_editor: None,
             text_scale: 1.0,
@@ -356,6 +358,8 @@ struct Overlay {
     tool: Tool,
     color: u32,
     width: f32,
+    highlight_alpha: u8,
+    arrow_filled: bool,
     drag: Option<Drag>,
     text_editor: Option<TextEditor>,
     /// 打开文字输入框时的缩放系数。
@@ -1266,6 +1270,7 @@ impl Overlay {
             Tool::Arrow if moved => Some(ShapeKind::Arrow {
                 a: drag.start,
                 b: drag.current,
+                filled: self.arrow_filled,
             }),
             Tool::Rect if moved => Some(ShapeKind::Rect {
                 a: drag.start,
@@ -1297,7 +1302,7 @@ impl Overlay {
             _ => self.width,
         };
         let color = if matches!(self.tool, Tool::Highlight) {
-            (self.color & 0x00FF_FFFF) | 0x80_000000
+            (self.color & 0x00FF_FFFF) | ((self.highlight_alpha as u32) << 24)
         } else {
             self.color
         };
@@ -1411,6 +1416,16 @@ impl Overlay {
                 if let Some(document) = self.document.as_mut() {
                     document.redo();
                 }
+            }
+            ToolbarAction::HighlightAlpha => {
+                self.highlight_alpha = match self.highlight_alpha {
+                    0x40 => 0x80,
+                    0x80 => 0xC0,
+                    _ => 0x40,
+                };
+            }
+            ToolbarAction::ArrowStyle => {
+                self.arrow_filled = !self.arrow_filled;
             }
             ToolbarAction::Copy => {
                 self.confirm(OutputAction::Copy);
@@ -2087,6 +2102,8 @@ fn tooltip_text(action: ToolbarAction, tool: Tool) -> String {
         ToolbarAction::Pin => "贴图".to_string(),
         ToolbarAction::LongShot => "长截图".to_string(),
         ToolbarAction::Window => "截窗口".to_string(),
+        ToolbarAction::HighlightAlpha => "高亮透明度".to_string(),
+        ToolbarAction::ArrowStyle => "箭头样式（实心/开放）".to_string(),
         ToolbarAction::Save => "保存 (Ctrl+S)".to_string(),
         ToolbarAction::Cancel => "关闭 (Esc)".to_string(),
         ToolbarAction::Noop => String::new(),

@@ -34,6 +34,7 @@ pub enum ShapeKind {
     Arrow {
         a: Point,
         b: Point,
+        filled: bool,
     },
     Rect {
         a: Point,
