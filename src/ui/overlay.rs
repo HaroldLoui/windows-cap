@@ -708,6 +708,7 @@ impl Overlay {
         if region_mode {
             if let Some(rect) = parse_region_text(&text, self.area) {
                 self.selection.set_selection(rect);
+                let _ = self.setup_document();
             }
             unsafe {
                 let _ = SetFocus(Some(self.hwnd));
@@ -1576,6 +1577,7 @@ impl Overlay {
             ToolbarAction::Window => {
                 if let Some(rect) = self.window {
                     self.selection.set_selection(rect);
+                    let _ = self.setup_document();
                     self.refresh_toolbar();
                     self.invalidate();
                 }
@@ -1892,6 +1894,7 @@ impl Overlay {
         } else {
             self.selection.move_by(dx, dy, self.area);
         }
+        let _ = self.setup_document();
         self.invalidate();
     }
 
