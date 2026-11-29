@@ -42,8 +42,8 @@ Windows 截图与标注工具，使用 Rust + [`windows-rs`](https://github.com/
 - 当前版本：[`v1.0.0`](https://github.com/HaroldLoui/windows-cap/releases/tag/v1.0.0)
   - 便携版 `window-cap-1.0.0-portable.zip`，解压后运行 `window-cap.exe`
   - 安装版 `window-cap-1.0.0.msi`，按当前用户安装（无需管理员）
-- 便携包 SHA256：`e5ad9753becaded329e393f8b381744e0c33c5a58d2b98608ad2c70acd34232b`
-- MSI SHA256：`2f9c3ee58b268086da0b97d5aee95eba474c9e37842d79a849716a17746d1857`
+- 便携包 SHA256：`82da939645b605401ff1aa03cf05b64ce9e5c0b83aa73ac65c275d6473c974a3`
+- MSI SHA256：`f4ac1ad1c3d2b5f45c4096e9de255ccf3cecece9cbb258fa8523ad8e965addde`
 
 ### 从源码构建
 

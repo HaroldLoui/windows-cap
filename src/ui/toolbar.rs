@@ -517,6 +517,23 @@ impl Toolbar {
                         background,
                     );
                     // 自定义底色按钮加一圈细边，深色/浅色都能看出可点击。
+                    let border = if !hc || background == 0 {
+                        PANEL_BORDER
+                    } else {
+                        0xFFFF_FFFF
+                    };
+                    stroke_rounded(
+                        graphics,
+                        rect.x as f32,
+                        rect.y as f32,
+                        rect.width as f32,
+                        rect.height as f32,
+                        8.0 * s,
+                        border,
+                        1.0 * s,
+                    );
+                } else if matches!(button.action, ToolbarAction::TextBackground) {
+                    // 无背景时按钮没有图标/底色，至少保留一圈边框，保证能找到入口。
                     let border = if hc { 0xFFFF_FFFF } else { PANEL_BORDER };
                     stroke_rounded(
                         graphics,
