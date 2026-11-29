@@ -1,6 +1,6 @@
 [package]
 name = "window-cap"
-version = "0.12.4"
+version = "0.13.0"
 edition = "2024"
 description = "Windows screenshot and annotation tool (flameshot-like)"
 license = "MIT"

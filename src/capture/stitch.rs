@@ -1,358 +1,404 @@
-//! 长截图拼接：在相邻帧之间寻找纵向重叠，并追加新内容。
+//! 长截图拼接：用可辨认的像素行估计纵向位移，并校验接缝两侧的重叠区域。
+
+use std::collections::HashMap;
 
 use crate::capture::Frame;
 
-/// 参与探测的顶部行数（实际每 2 行取 1 行）。
-const PROBE_ROWS: i32 = 48;
-/// 新帧至少要有这么多行新内容，否则视为没有滚动。
-const MIN_NEW_ROWS: i32 = 8;
-/// 探测阶段的平均灰度误差上限。
-const PROBE_THRESHOLD: f32 = 8.0;
-/// 全量校验阶段的平均灰度误差上限。
-const VERIFY_THRESHOLD: f32 = 6.0;
-/// 唯一性要求：次优候选要比最优差至少这么多。
-const UNIQUE_MARGIN: f32 = 0.8;
-/// 固定页头/页脚检测：两条带平均差低于该值视为相同。
-const FIXED_BAND_THRESHOLD: f32 = 2.5;
-/// 整帧平均差低于该值时视为画面没有滚动（容忍轻微动画/光标变化）。
-const NO_SCROLL_THRESHOLD: f32 = 2.5;
+const TILES: usize = 8;
+const SAMPLE_COLUMNS: usize = 256;
+const MAX_OCCURRENCES: usize = 4;
+const MIN_VOTES: usize = 6;
+const MAX_CANDIDATES: usize = 24;
+const ERROR_MARGIN: f32 = 0.015;
 
-/// 一次追加的结果。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddOutcome {
-    /// 找到了重叠并追加了新内容。
-    Appended {
-        rows: u32,
-        truncated: bool,
-        fixed_header: bool,
-        fixed_footer: bool,
-    },
-    /// 画面没有滚动（与上一帧几乎一致）。
+    Appended { rows: u32, at_limit: bool },
     NoScroll,
-    /// 找不到可靠的重叠区域。
-    NoOverlap {
-        fixed_header: bool,
-        fixed_footer: bool,
-    },
-    /// 多个候选重叠得分接近，无法确定。
+    NoOverlap,
     Ambiguous,
-    /// 帧尺寸与拼接目标不一致。
+    Backward,
     SizeMismatch,
 }
 
-/// 增量拼接器；持有已拼接像素与上一帧。
+#[derive(Clone, Copy, Default)]
+struct FixedBands {
+    top: usize,
+    bottom: usize,
+}
+
+/// 参考帧始终对应已经写入结果的最后一个视口。
 pub struct Stitcher {
-    width: u32,
-    /// 每帧的固定高度（所有帧必须一致）。
-    frame_height: u32,
-    /// 当前拼接结果高度。
-    height: u32,
-    origin: (i32, i32),
-    bgra: Vec<u8>,
-    last: Frame,
-    max_height: i64,
-    truncated: bool,
+    image: Frame,
+    last: Samples,
+    bands: FixedBands,
+    max_height: u32,
 }
 
 impl Stitcher {
-    /// 用第一帧创建拼接器；`max_height <= 0` 表示不限高度。
-    pub fn new(first: Frame, max_height: i64) -> Self {
-        let (width, height, origin, bgra) =
-            (first.width, first.height, first.origin, first.bgra.clone());
+    /// `max_height <= 0` 表示不限高度。
+    pub fn new(mut first: Frame, max_height: i64) -> Self {
+        let last = Samples::new(&first);
+        let max_height = if max_height > 0 {
+            u32::try_from(max_height).unwrap_or(u32::MAX)
+        } else {
+            u32::MAX
+        };
+        first.height = first.height.min(max_height);
+        first
+            .bgra
+            .truncate(first.height as usize * first.width as usize * 4);
         Self {
-            width,
-            frame_height: height,
-            height,
-            origin,
-            bgra,
-            last: first,
+            image: first,
+            last,
+            bands: FixedBands::default(),
             max_height,
-            truncated: false,
         }
     }
 
-    /// 当前拼接结果高度。
-    pub fn height(&self) -> u32 {
-        self.height
+    pub fn at_limit(&self) -> bool {
+        self.image.height >= self.max_height
     }
 
-    /// 当前拼接结果宽度。
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    /// 当前拼接结果的像素（BGRA，自顶向下）与宽高，供实时预览读取。
     pub fn pixels(&self) -> (&[u8], u32, u32) {
-        (&self.bgra, self.width, self.height)
+        (&self.image.bgra, self.image.width, self.image.height)
     }
 
-    /// 是否已因最大高度截断。
-    #[allow(dead_code)] // 目前由单测与调试使用，悬浮控制条改用 AddOutcome 判断。
-    pub fn truncated(&self) -> bool {
-        self.truncated
-    }
-
-    /// 尝试把新帧追加到当前结果。
     pub fn add(&mut self, frame: Frame) -> AddOutcome {
-        if frame.width != self.width || frame.height != self.frame_height {
+        if frame.width != self.image.width || frame.height as usize != self.last.rows.len() {
             return AddOutcome::SizeMismatch;
         }
-        if frame.bgra == self.last.bgra || frame_diff(&self.last, &frame) < NO_SCROLL_THRESHOLD {
-            return AddOutcome::NoScroll;
-        }
-
-        let band = band_height(self.frame_height);
-        let fixed_header = band_diff(&self.last, &frame, 0, band) < FIXED_BAND_THRESHOLD;
-        let footer_start = (self.frame_height as i32 - band).max(0);
-        let fixed_footer = band_diff(&self.last, &frame, footer_start, band) < FIXED_BAND_THRESHOLD;
-
-        let overlap = match find_overlap(&self.last, &frame) {
-            OverlapResult::Found(overlap) => overlap,
-            OverlapResult::NoOverlap => {
-                // 关键：即使这次没拼上，也把参考帧推进到当前画面。
-                // 否则页面内容一变，之后所有帧都会和旧参考帧比较，永远拼不上。
-                self.last = frame;
-                return AddOutcome::NoOverlap {
-                    fixed_header,
-                    fixed_footer,
-                };
-            }
-            OverlapResult::Ambiguous => {
-                self.last = frame;
-                return AddOutcome::Ambiguous;
-            }
-        };
-
-        let new_rows = self.frame_height as i32 - overlap;
-        if new_rows < MIN_NEW_ROWS {
-            return AddOutcome::NoScroll;
-        }
-
-        let mut rows_to_copy = new_rows as u32;
-        let mut truncated = self.truncated;
-        if self.max_height > 0 {
-            let remaining = (self.max_height - self.height as i64).max(0) as u32;
-            if rows_to_copy > remaining {
-                rows_to_copy = remaining;
-                truncated = true;
-            }
-        }
-        if rows_to_copy == 0 {
-            self.truncated = true;
+        if self.at_limit() {
             return AddOutcome::Appended {
                 rows: 0,
-                truncated: true,
-                fixed_header,
-                fixed_footer,
+                at_limit: true,
             };
         }
 
-        let row_bytes = self.width as usize * 4;
-        let start = overlap as usize * row_bytes;
-        let bytes = rows_to_copy as usize * row_bytes;
-        self.bgra
-            .extend_from_slice(&frame.bgra[start..start + bytes]);
-        self.height += rows_to_copy;
-        self.truncated = truncated;
-        self.last = frame;
+        let next = Samples::new(&frame);
+        let (shift, bands) = match self.last.align(&next, self.bands) {
+            Alignment::Still => return AddOutcome::NoScroll,
+            Alignment::Unknown => return AddOutcome::NoOverlap,
+            Alignment::Ambiguous => return AddOutcome::Ambiguous,
+            Alignment::Backward => return AddOutcome::Backward,
+            Alignment::Forward { shift, bands } => (shift, bands),
+        };
 
+        // 移除旧视口的页脚，从内容边界追加，再带上新视口的页脚。
+        let row_bytes = self.image.width as usize * 4;
+        let start = (next.rows.len() - bands.bottom - shift) * row_bytes;
+        let rows = (shift as u32).min(self.max_height - self.image.height);
+        let retained_rows = self.image.height as usize - bands.bottom;
+        self.image.height += rows;
+        let copy_rows = self.image.height as usize - retained_rows;
+        self.image.bgra.truncate(retained_rows * row_bytes);
+        self.image
+            .bgra
+            .extend_from_slice(&frame.bgra[start..start + copy_rows * row_bytes]);
+        self.last = next;
+        self.bands = bands;
         AddOutcome::Appended {
-            rows: rows_to_copy,
-            truncated,
-            fixed_header,
-            fixed_footer,
+            rows,
+            at_limit: self.at_limit(),
         }
     }
 
-    /// 结束拼接并返回完整帧。
     pub fn finish(self) -> Frame {
-        Frame {
-            width: self.width,
-            height: self.height,
-            origin: self.origin,
-            bgra: self.bgra,
-        }
+        self.image
     }
 }
 
-/// 重叠搜索结果。
-enum OverlapResult {
-    Found(i32),
-    NoOverlap,
+enum Alignment {
+    Still,
+    Unknown,
     Ambiguous,
+    Backward,
+    Forward { shift: usize, bands: FixedBands },
 }
 
-/// 在 `previous` 与 `next` 之间寻找纵向重叠行数。
-fn find_overlap(previous: &Frame, next: &Frame) -> OverlapResult {
-    let height = next.height as i32;
-    if height < PROBE_ROWS + MIN_NEW_ROWS {
-        return OverlapResult::NoOverlap;
-    }
-    let (step, columns) = sample_columns(next.width as i32);
-    if columns < 4 {
-        return OverlapResult::NoOverlap;
-    }
-    let previous_gray = gray_rows(previous, step, columns);
-    let next_gray = gray_rows(next, step, columns);
+struct MatchQuality {
+    error: f32,
+    unique_hits: usize,
+}
 
-    let min_overlap = PROBE_ROWS.max(16);
-    // 必须搜索到几乎整帧的重叠：小于 MIN_NEW_ROWS 的滚动也要先识别出来，
-    // 否则会被误判成 8 行新内容；保持参考帧不动，等滚动累积够再追加。
-    let max_overlap = height - 1;
-    let probe_stride = 2;
-    let probe_rows = (PROBE_ROWS / probe_stride).max(1) as usize;
+#[derive(Default)]
+struct Occurrences {
+    rows: [usize; MAX_OCCURRENCES],
+    count: usize,
+}
 
-    let mut best: Option<(i32, f32)> = None;
-    let mut second: Option<(i32, f32)> = None;
-
-    for overlap in min_overlap..=max_overlap {
-        let mut sum = 0u64;
-        for row in (0..PROBE_ROWS).step_by(probe_stride as usize) {
-            let next_row = row as usize * columns;
-            let previous_row = (height - overlap + row) as usize * columns;
-            for column in 0..columns {
-                sum += u64::from(
-                    next_gray[next_row + column].abs_diff(previous_gray[previous_row + column]),
-                );
-            }
+impl Occurrences {
+    fn push(&mut self, row: usize) {
+        if self.count < MAX_OCCURRENCES {
+            self.rows[self.count] = row;
         }
-        let score = sum as f32 / (probe_rows * columns) as f32;
+        self.count += 1;
+    }
 
-        match best {
-            None => best = Some((overlap, score)),
-            Some((best_overlap, best_score)) => {
-                if score < best_score {
-                    if (overlap - best_overlap).abs() > 3 {
-                        second = Some((best_overlap, best_score));
+    fn rare_rows(&self) -> &[usize] {
+        if self.count <= MAX_OCCURRENCES {
+            &self.rows[..self.count]
+        } else {
+            &[]
+        }
+    }
+}
+
+struct Samples {
+    rows: Vec<[u64; TILES]>,
+    index: [HashMap<u64, Occurrences>; TILES],
+    frequencies: Vec<[usize; TILES]>,
+    tiles: usize,
+}
+
+impl Samples {
+    fn new(frame: &Frame) -> Self {
+        let width = frame.width as usize;
+        // 跳过常见的滚动条与截图边缘，窄选区保留大部分宽度。
+        let left = 8.min(width / 8);
+        let usable = width - left - 24.min(width / 8);
+        let columns = usable.min(SAMPLE_COLUMNS);
+        let tiles = columns.min(TILES);
+        let mut rows = Vec::with_capacity(frame.height as usize);
+        let mut index: [_; TILES] = std::array::from_fn(|_| HashMap::new());
+
+        for (y, pixels) in frame.bgra.chunks_exact(width * 4).enumerate() {
+            let mut row = [0xcbf2_9ce4_8422_2325u64; TILES];
+            for column in 0..columns {
+                let x = left + column * usable / columns;
+                let pixel = &pixels[x * 4..][..3];
+                let rgb = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0]);
+                let tile = column * tiles / columns;
+                row[tile] = (row[tile] ^ u64::from(rgb)).wrapping_mul(0x0100_0000_01b3);
+            }
+            for (tile, &signature) in row[..tiles].iter().enumerate() {
+                index[tile]
+                    .entry(signature)
+                    .or_insert_with(Occurrences::default)
+                    .push(y);
+            }
+            rows.push(row);
+        }
+        let frequencies = rows
+            .iter()
+            .map(|row| {
+                let mut counts = [0; TILES];
+                for tile in 0..tiles {
+                    counts[tile] = index[tile][&row[tile]].count;
+                }
+                counts
+            })
+            .collect();
+        Self {
+            rows,
+            index,
+            frequencies,
+            tiles,
+        }
+    }
+
+    fn align(&self, next: &Self, known: FixedBands) -> Alignment {
+        if self.rows == next.rows {
+            return Alignment::Still;
+        }
+
+        let height = self.rows.len();
+        let min_overlap = (height / 5).clamp(8, 32);
+        if height <= min_overlap {
+            return Alignment::Unknown;
+        }
+        let max_shift = height - min_overlap;
+        let mut votes = vec![0usize; 2 * max_shift + 1];
+        // 留白等频繁重复的区域不参与投票。分列投票能容忍局部动画。
+        for (y, row) in next.rows.iter().enumerate() {
+            for (tile, &signature) in row[..self.tiles].iter().enumerate() {
+                if signature == self.rows[y][tile] || next.frequencies[y][tile] > MAX_OCCURRENCES {
+                    continue;
+                }
+                let Some(positions) = self.index[tile].get(&signature) else {
+                    continue;
+                };
+                for &position in positions.rare_rows() {
+                    if position.abs_diff(y) <= max_shift {
+                        votes[max_shift + position - y] += 1;
                     }
-                    best = Some((overlap, score));
-                } else if (overlap - best_overlap).abs() > 3
-                    && second.map(|(_, value)| score < value).unwrap_or(true)
-                {
-                    second = Some((overlap, score));
                 }
             }
         }
-    }
 
-    let Some((overlap, best_score)) = best else {
-        return OverlapResult::NoOverlap;
-    };
-    if best_score > PROBE_THRESHOLD {
-        return OverlapResult::NoOverlap;
-    }
-    if let Some((_, second_score)) = second
-        && second_score < best_score + UNIQUE_MARGIN
-    {
-        return OverlapResult::Ambiguous;
-    }
-
-    // 用完整重叠区域复核，避免顶部条带偶然相似。
-    let verify_step = 2;
-    let mut sum = 0u64;
-    let mut samples = 0usize;
-    for row in (0..overlap).step_by(verify_step as usize) {
-        let next_row = row as usize * columns;
-        let previous_row = (height - overlap + row) as usize * columns;
-        for column in 0..columns {
-            sum += u64::from(
-                next_gray[next_row + column].abs_diff(previous_gray[previous_row + column]),
-            );
-            samples += 1;
+        let candidates: Vec<_> = votes
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, count)| count >= MIN_VOTES)
+            .map(|(index, _)| index)
+            .collect();
+        if candidates.len() > MAX_CANDIDATES {
+            return Alignment::Ambiguous;
         }
-    }
-    if samples == 0 || sum as f32 / samples as f32 > VERIFY_THRESHOLD {
-        return OverlapResult::NoOverlap;
-    }
 
-    OverlapResult::Found(overlap)
-}
-
-/// 采样列：跳过左右边缘（右侧通常是滚动条）。
-fn sample_columns(width: i32) -> (usize, usize) {
-    let left = 8.min(width / 4);
-    let right = (width - 24).max(left + 1).min(width);
-    let usable = (right - left).max(1);
-    let step = (usable / 400).max(1);
-    let columns = (usable / step).max(1);
-    (step as usize, columns as usize)
-}
-
-/// 生成采样列的灰度行数据。
-fn gray_rows(frame: &Frame, step: usize, columns: usize) -> Vec<u8> {
-    let width = frame.width as usize;
-    let left = 8.min(width / 4);
-    let height = frame.height as usize;
-    let mut gray = vec![0u8; height * columns];
-    for row in 0..height {
-        let row_offset = row * width * 4;
-        for column in 0..columns {
-            let x = left + column * step;
-            if x >= width {
+        // 票数只筛候选。重复排版时，错误的小位移可能因重叠更长而获得更多票。
+        let mut matches = Vec::new();
+        if let Some(quality) = self.match_quality(next, 0, known, min_overlap) {
+            matches.push((Alignment::Still, quality));
+        }
+        let stable_edges = self.stable_edges(next);
+        for index in candidates {
+            let shift = index.abs_diff(max_shift);
+            let forward = index > max_shift;
+            let (from, to) = if forward { (self, next) } else { (next, self) };
+            let bands = from.fixed_bands(to, shift, known, stable_edges);
+            let Some(quality) = from.match_quality(to, shift, bands, min_overlap) else {
                 continue;
+            };
+            let alignment = if forward {
+                Alignment::Forward { shift, bands }
+            } else {
+                Alignment::Backward
+            };
+            matches.push((alignment, quality));
+        }
+        let Some(error) = matches
+            .iter()
+            .map(|(_, quality)| quality.error)
+            .min_by(f32::total_cmp)
+        else {
+            return Alignment::Unknown;
+        };
+        matches.retain(|(_, quality)| quality.error - error < ERROR_MARGIN);
+        // 短重叠可能刚好落在重复的段落里。误差相近时，要求一方拥有明显更多的唯一纹理。
+        matches.sort_unstable_by_key(|(_, quality)| std::cmp::Reverse(quality.unique_hits));
+        let mut matches = matches.into_iter();
+        let (best, quality) = matches.next().expect("the lowest-error match is retained");
+        if let Some((_, rival)) = matches.next()
+            && quality.unique_hits < (2 * rival.unique_hits).max(rival.unique_hits + MIN_VOTES)
+        {
+            return Alignment::Ambiguous;
+        }
+        best
+    }
+
+    fn stable_edges(&self, next: &Self) -> FixedBands {
+        let limit = self.rows.len() / 3;
+        let stable =
+            |(a, b): (&[u64; TILES], &[u64; TILES])| self.equal_tiles(a, b) * 8 >= self.tiles * 7;
+        let pairs = self.rows.iter().zip(&next.rows);
+        FixedBands {
+            top: pairs
+                .clone()
+                .take(limit)
+                .take_while(|&pair| stable(pair))
+                .count(),
+            bottom: pairs
+                .rev()
+                .take(limit)
+                .take_while(|&pair| stable(pair))
+                .count(),
+        }
+    }
+
+    /// 只有边缘纹理支持零位移、同时反对正文位移时，才把稳定边缘视为固定栏。
+    fn fixed_bands(
+        &self,
+        next: &Self,
+        shift: usize,
+        known: FixedBands,
+        edges: FixedBands,
+    ) -> FixedBands {
+        let height = self.rows.len();
+        let top = (0..edges.top.min(height - shift))
+            .any(|y| self.fixed_row(next, y, &self.rows[y + shift]));
+        let bottom = (height.saturating_sub(edges.bottom).max(shift)..height)
+            .any(|y| self.fixed_row(next, y, &next.rows[y - shift]));
+        FixedBands {
+            top: if top {
+                known.top.max(edges.top)
+            } else {
+                known.top
+            },
+            bottom: if bottom {
+                known.bottom.max(edges.bottom)
+            } else {
+                known.bottom
+            },
+        }
+    }
+
+    fn fixed_row(&self, next: &Self, y: usize, shifted: &[u64; TILES]) -> bool {
+        self.rows[y][..self.tiles]
+            .iter()
+            .enumerate()
+            .any(|(tile, &signature)| {
+                signature == next.rows[y][tile]
+                    && signature != shifted[tile]
+                    && self.frequencies[y][tile] <= MAX_OCCURRENCES
+                    && next.frequencies[y][tile] <= MAX_OCCURRENCES
+            })
+    }
+
+    fn match_quality(
+        &self,
+        next: &Self,
+        shift: usize,
+        bands: FixedBands,
+        min_overlap: usize,
+    ) -> Option<MatchQuality> {
+        let end = (self.rows.len() - bands.bottom).saturating_sub(shift);
+        let overlap = end.saturating_sub(bands.top);
+        if overlap < min_overlap {
+            return None;
+        }
+
+        let mut errors = 0;
+        let mut seam_errors = 0;
+        let mut distinctive = 0;
+        let mut distinctive_errors = 0;
+        let mut evidence_rows = 0;
+        let mut unique_hits = 0;
+        for y in bands.top..end {
+            let previous = &self.rows[y + shift];
+            let current = &next.rows[y];
+            let mut evidence = false;
+            for tile in 0..self.tiles {
+                let before = self.frequencies[y + shift][tile];
+                let after = next.frequencies[y][tile];
+                let distinct_before = before <= MAX_OCCURRENCES;
+                let distinct_after = after <= MAX_OCCURRENCES;
+                let same = previous[tile] == current[tile];
+                let supports_shift = shift == 0 || current[tile] != self.rows[y][tile];
+                errors += usize::from(!same);
+                seam_errors += usize::from(!same && y >= end - min_overlap);
+                distinctive += usize::from(distinct_before || distinct_after);
+                distinctive_errors += usize::from(!same && (distinct_before || distinct_after));
+                evidence |= same && distinct_before && distinct_after && supports_shift;
+                unique_hits += usize::from(same && before == 1 && after == 1 && supports_shift);
             }
-            let offset = row_offset + x * 4;
-            let (b, g, r) = (
-                frame.bgra[offset] as u32,
-                frame.bgra[offset + 1] as u32,
-                frame.bgra[offset + 2] as u32,
-            );
-            gray[row * columns + column] = ((77 * r + 150 * g + 29 * b) >> 8) as u8;
+            evidence_rows += usize::from(evidence);
         }
-    }
-    gray
-}
-
-/// 两帧整体平均灰度差（抽行）。
-fn frame_diff(left: &Frame, right: &Frame) -> f32 {
-    let width = left.width as i32;
-    let (step, columns) = sample_columns(width);
-    let left_gray = gray_rows(left, step, columns);
-    let right_gray = gray_rows(right, step, columns);
-    let mut sum = 0u64;
-    let mut samples = 0usize;
-    for row in (0..left.height as i32).step_by(4) {
-        for column in 0..columns {
-            sum += u64::from(
-                left_gray[row as usize * columns + column]
-                    .abs_diff(right_gray[row as usize * columns + column]),
-            );
-            samples += 1;
+        let samples = overlap * self.tiles;
+        if (shift != 0 && (evidence_rows < 2 || seam_errors * 5 > min_overlap * self.tiles))
+            || errors * 5 > samples
+        {
+            return None;
         }
-    }
-    if samples == 0 {
-        f32::INFINITY
-    } else {
-        sum as f32 / samples as f32
-    }
-}
-
-/// 指定行带内的平均灰度差。
-fn band_diff(left: &Frame, right: &Frame, start: i32, height: i32) -> f32 {
-    let width = left.width as i32;
-    let (step, columns) = sample_columns(width);
-    let left_gray = gray_rows(left, step, columns);
-    let right_gray = gray_rows(right, step, columns);
-    let mut sum = 0u64;
-    let mut samples = 0usize;
-    for row in start.max(0)..(start + height).min(left.height as i32) {
-        for column in 0..columns {
-            sum += u64::from(
-                left_gray[row as usize * columns + column]
-                    .abs_diff(right_gray[row as usize * columns + column]),
-            );
-            samples += 1;
+        if shift == 0 && (distinctive == 0 || distinctive_errors * 5 > distinctive) {
+            return None;
         }
+        // 文字等可辨认内容的差异比大片空白更有区分力。
+        let overall = errors as f32 / samples as f32;
+        let detail = distinctive_errors as f32 / distinctive.max(1) as f32;
+        Some(MatchQuality {
+            error: 0.25 * overall + 0.75 * detail,
+            unique_hits,
+        })
     }
-    if samples == 0 {
-        f32::INFINITY
-    } else {
-        sum as f32 / samples as f32
-    }
-}
 
-fn band_height(height: u32) -> i32 {
-    ((height as i32) / 10).clamp(8, 64)
+    fn equal_tiles(&self, a: &[u64; TILES], b: &[u64; TILES]) -> usize {
+        a[..self.tiles]
+            .iter()
+            .zip(b)
+            .filter(|(a, b)| a == b)
+            .count()
+    }
 }
 
 #[cfg(test)]
@@ -400,9 +446,10 @@ mod tests {
             stitcher.add(second),
             AddOutcome::Appended { rows: 100, .. }
         ));
-        let outcome = stitcher.add(third);
-        eprintln!("third outcome: {outcome:?}");
-        assert!(matches!(outcome, AddOutcome::Appended { rows: 40, .. }));
+        assert!(matches!(
+            stitcher.add(third),
+            AddOutcome::Appended { rows: 40, .. }
+        ));
         let result = stitcher.finish();
         assert_eq!(result.height, page_height);
         assert_eq!(result.bgra, bytes, "拼接结果应与原页面逐像素一致");
@@ -414,10 +461,7 @@ mod tests {
         let first = frame_from_page(width, &page(width, 160, 1), 0, 160);
         let other = frame_from_page(width, &page(width, 160, 2), 0, 160);
         let mut stitcher = Stitcher::new(first, -1);
-        assert!(matches!(
-            stitcher.add(other),
-            AddOutcome::NoOverlap { .. } | AddOutcome::Ambiguous
-        ));
+        assert!(matches!(stitcher.add(other), AddOutcome::NoOverlap));
     }
 
     #[test]
@@ -455,11 +499,11 @@ mod tests {
         let mut first = frame_from_page(width, &bytes, 0, 160);
         let mut second = frame_from_page(width, &bytes, 100, 160);
         let mut third = frame_from_page(width, &bytes, 200, 160);
-        // 每帧左上角有一个会闪烁的小块（固定 overlay，不随页面滚动）。
+        // 一条落在采样范围内的固定动画。其余列仍提供位移证据。
         for (index, frame) in [&mut first, &mut second, &mut third].iter_mut().enumerate() {
             let color = if index % 2 == 0 { 255 } else { 0 };
-            for y in 0..8 {
-                for x in 0..8 {
+            for y in 0..160 {
+                for x in 37..44 {
                     let offset = (y * width as usize + x) * 4;
                     frame.bgra[offset] = color;
                 }
@@ -475,47 +519,52 @@ mod tests {
             stitcher.add(third),
             AddOutcome::Appended { rows: 100, .. }
         ));
-        assert_eq!(stitcher.height(), 360);
+        assert_eq!(stitcher.finish().height, 360);
     }
 
     #[test]
-    fn small_scroll_steps_accumulate() {
+    fn preserves_even_single_pixel_scroll_steps() {
         let width = 120;
         let bytes = page(width, 300, 31);
         let first = frame_from_page(width, &bytes, 0, 160);
-        let tiny = frame_from_page(width, &bytes, 4, 160);
-        let enough = frame_from_page(width, &bytes, 8, 160);
+        let tiny = frame_from_page(width, &bytes, 1, 160);
+        let next = frame_from_page(width, &bytes, 8, 160);
 
         let mut stitcher = Stitcher::new(first, -1);
-        assert!(matches!(stitcher.add(tiny), AddOutcome::NoScroll));
         assert!(matches!(
-            stitcher.add(enough),
-            AddOutcome::Appended { rows: 8, .. }
+            stitcher.add(tiny),
+            AddOutcome::Appended { rows: 1, .. }
         ));
-        assert_eq!(stitcher.height(), 168);
+        assert!(matches!(
+            stitcher.add(next),
+            AddOutcome::Appended { rows: 7, .. }
+        ));
+        assert_eq!(stitcher.finish().bgra, bytes[..(168 * width * 4) as usize]);
     }
 
     #[test]
-    fn recovers_after_content_change() {
+    fn recovers_when_the_viewport_returns_to_the_output_overlap() {
         let width = 120;
         let old_page = page(width, 400, 21);
         let new_page = page(width, 400, 22);
         let first = frame_from_page(width, &old_page, 0, 160);
+        let skipped = frame_from_page(width, &old_page, 160, 160);
         let changed = frame_from_page(width, &new_page, 100, 160);
-        let next = frame_from_page(width, &new_page, 200, 160);
+        let changed_again = frame_from_page(width, &new_page, 200, 160);
+        let aligned = frame_from_page(width, &old_page, 100, 160);
 
         let mut stitcher = Stitcher::new(first, -1);
+        assert_eq!(stitcher.add(skipped), AddOutcome::NoOverlap);
+        assert_eq!(stitcher.add(changed), AddOutcome::NoOverlap);
+        assert_eq!(stitcher.add(changed_again), AddOutcome::NoOverlap);
         assert!(matches!(
-            stitcher.add(changed),
-            AddOutcome::NoOverlap { .. } | AddOutcome::Ambiguous
-        ));
-        // 内容变化导致上一帧没拼上，但参考帧必须前进；
-        // 下一帧应能和“变化后的当前帧”接上，而不是永远卡在旧参考帧。
-        assert!(matches!(
-            stitcher.add(next),
+            stitcher.add(aligned),
             AddOutcome::Appended { rows: 100, .. }
         ));
-        assert_eq!(stitcher.height(), 260);
+        assert_eq!(
+            stitcher.finish().bgra,
+            old_page[..(260 * width * 4) as usize]
+        );
     }
 
     #[test]
@@ -526,34 +575,137 @@ mod tests {
         let second = frame_from_page(width, &bytes, 100, 160);
         let mut stitcher = Stitcher::new(first, 200);
         match stitcher.add(second) {
-            AddOutcome::Appended {
-                rows, truncated, ..
-            } => {
+            AddOutcome::Appended { rows, at_limit } => {
                 assert_eq!(rows, 40);
-                assert!(truncated);
+                assert!(at_limit);
             }
             other => panic!("unexpected {other:?}"),
         }
-        assert_eq!(stitcher.height(), 200);
-        assert!(stitcher.truncated());
+        assert!(stitcher.at_limit());
+        assert_eq!(stitcher.finish().bgra, bytes[..(200 * width * 4) as usize]);
     }
 
     #[test]
-    fn fixed_header_is_reported_when_overlap_fails() {
+    fn preserves_one_fixed_header_and_footer() {
         let width = 120;
-        let mut first = frame_from_page(width, &page(width, 160, 5), 0, 160);
-        let mut second = frame_from_page(width, &page(width, 160, 6), 0, 160);
-        // 顶部 16 行固定页头。
-        let header = page(width, 16, 99);
-        first.bgra[..header.len()].copy_from_slice(&header);
-        second.bgra[..header.len()].copy_from_slice(&header);
-
-        let mut stitcher = Stitcher::new(first, -1);
-        match stitcher.add(second) {
-            AddOutcome::NoOverlap {
-                fixed_header: true, ..
-            } => {}
-            other => panic!("unexpected {other:?}"),
+        let body = page(width, 257, 5);
+        let header = page(width, 19, 99);
+        let footer = page(width, 23, 98);
+        let viewport = |start| {
+            let mut frame = frame_from_page(width, &body, start, 120);
+            frame.height += 42;
+            frame.bgra = [header.as_slice(), &frame.bgra, &footer].concat();
+            frame
+        };
+        let mut stitcher = Stitcher::new(viewport(0), -1);
+        for start in [70, 137] {
+            assert!(matches!(
+                stitcher.add(viewport(start)),
+                AddOutcome::Appended { .. }
+            ));
         }
+        assert_eq!(
+            stitcher.finish().bgra,
+            [&header[..], &body, &footer].concat()
+        );
+
+        let limit = 179;
+        let mut capped = Stitcher::new(viewport(0), limit);
+        assert_eq!(
+            capped.add(viewport(70)),
+            AddOutcome::Appended {
+                rows: 17,
+                at_limit: true
+            }
+        );
+        let body_rows = limit as usize - 19;
+        assert_eq!(
+            capped.finish().bgra,
+            [&header[..], &body[..body_rows * width as usize * 4]].concat()
+        );
+    }
+
+    #[test]
+    fn matches_a_small_text_block_on_a_mostly_blank_page() {
+        let width = 240;
+        let mut bytes = vec![255; (width * 200 * 4) as usize];
+        let ink = page(14, 11, 14);
+        for (row, strip) in ink.as_chunks::<{ 14 * 4 }>().0.iter().enumerate() {
+            let offset = ((35 + row) * width as usize + 65) * 4;
+            bytes[offset..offset + strip.len()].copy_from_slice(strip);
+        }
+        let first = frame_from_page(width, &bytes, 0, 160);
+        let next = frame_from_page(width, &bytes, 10, 160);
+        let mut stitcher = Stitcher::new(first, -1);
+        assert!(matches!(
+            stitcher.add(next),
+            AddOutcome::Appended { rows: 10, .. }
+        ));
+        assert_eq!(stitcher.finish().bgra, bytes[..(170 * width * 4) as usize]);
+    }
+
+    #[test]
+    fn rejects_backward_motion_and_keeps_the_output_anchor() {
+        let width = 120;
+        let bytes = page(width, 360, 84);
+        let viewport = |start| frame_from_page(width, &bytes, start, 160);
+        let mut stitcher = Stitcher::new(viewport(100), -1);
+        assert_eq!(stitcher.add(viewport(80)), AddOutcome::Backward);
+        assert!(matches!(
+            stitcher.add(viewport(120)),
+            AddOutcome::Appended { rows: 20, .. }
+        ));
+        assert_eq!(
+            stitcher.finish().bgra,
+            frame_from_page(width, &bytes, 100, 180).bgra
+        );
+    }
+
+    #[test]
+    fn rejects_equally_likely_offsets_on_repeated_content() {
+        let width = 120;
+        let bytes = page(width, 28, 9).repeat(5);
+        let mut stitcher = Stitcher::new(frame_from_page(width, &bytes, 0, 98), -1);
+        assert_eq!(
+            stitcher.add(frame_from_page(width, &bytes, 14, 98)),
+            AddOutcome::Ambiguous
+        );
+        assert_eq!(stitcher.finish().bgra, bytes[..(98 * width * 4) as usize]);
+    }
+
+    #[test]
+    fn distinguishes_unique_details_from_short_matches_on_repeated_sections() {
+        let width = 120;
+        let stride = width as usize * 4;
+        let mut bytes = page(width, 144, 9).repeat(6);
+        // 每段只有一个小区块有所不同，短重叠有可能只看到完全相同的部分。
+        for section in 0..6 {
+            let detail = page(9, 8, section as u32 + 15);
+            for (y, row) in detail.as_chunks::<{ 9 * 4 }>().0.iter().enumerate() {
+                let start = (section * 144 + 126 + y) * stride + 38 * 4;
+                bytes[start..start + row.len()].copy_from_slice(row);
+            }
+        }
+        let viewport = |start| frame_from_page(width, &bytes, start, 500);
+        let mut stitcher = Stitcher::new(viewport(0), -1);
+        for (start, rows) in [(170, 170), (330, 160)] {
+            assert_eq!(
+                stitcher.add(viewport(start)),
+                AddOutcome::Appended {
+                    rows,
+                    at_limit: false
+                }
+            );
+        }
+        assert_eq!(stitcher.finish().bgra, bytes[..830 * stride]);
+    }
+
+    #[test]
+    fn max_height_also_caps_the_first_frame() {
+        let width = 120;
+        let bytes = page(width, 160, 4);
+        let stitcher = Stitcher::new(frame_from_page(width, &bytes, 0, 160), 100);
+        assert!(stitcher.at_limit());
+        assert_eq!(stitcher.finish().bgra, bytes[..(100 * width * 4) as usize]);
     }
 }

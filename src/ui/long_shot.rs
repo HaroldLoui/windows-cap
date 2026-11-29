@@ -134,11 +134,17 @@ pub fn capture(area: RectI, max_height: i64) -> Result<Option<Frame>> {
     let first = backend.capture(target)?;
     let (host, scale) = host_for(area);
     let layout = build_layout(area, host, scale);
+    let stitcher = Stitcher::new(first, max_height);
+    let status = if stitcher.at_limit() {
+        "已达最大高度，点“复制”保存"
+    } else {
+        "向下滚动页面，自动拼接"
+    };
 
     let session = Session {
         target,
         scale,
-        stitcher: Some(Stitcher::new(first, max_height)),
+        stitcher: Some(stitcher),
         font: unsafe { kit_text::create_font(scale) },
         small_font: unsafe { kit_text::create_font_with_height(-((12.0 * scale) as i32).max(10)) },
         accent: unsafe { CreateSolidBrush(ACCENT_COLORREF) },
@@ -151,7 +157,7 @@ pub fn capture(area: RectI, max_height: i64) -> Result<Option<Frame>> {
         layout,
         preview_dib: None,
         preview_dirty: true,
-        status: "滚动页面，自动拼接".to_string(),
+        status: status.to_string(),
         status_error: false,
         hover: -1,
         action: None,
@@ -775,6 +781,9 @@ impl Session {
         let Some(stitcher) = self.stitcher.as_mut() else {
             return;
         };
+        if stitcher.at_limit() {
+            return;
+        }
         let mut backend = GdiBackend;
         let frame = match backend.capture(self.target) {
             Ok(frame) => frame,
@@ -785,40 +794,28 @@ impl Session {
         };
         let outcome = stitcher.add(frame);
         match outcome {
-            AddOutcome::Appended {
-                rows,
-                truncated,
-                fixed_header,
-                fixed_footer,
-            } => {
-                let status = if truncated {
+            AddOutcome::Appended { rows, at_limit } => {
+                let (_, width, height) = stitcher.pixels();
+                let status = if at_limit {
                     "已达最大高度，点“复制”保存".to_string()
-                } else if fixed_header || fixed_footer {
-                    "已拼接（检测到固定页头/页脚）".to_string()
                 } else {
-                    format!(
-                        "已拼接 +{rows} 行 · {}×{}",
-                        stitcher.width(),
-                        stitcher.height()
-                    )
+                    format!("已拼接 +{rows} 行 · {width}×{height}")
                 };
-                self.set_status(status, false);
                 self.preview_dirty = true;
+                self.set_status(status, false);
+            }
+            AddOutcome::NoScroll if self.status_error => {
+                self.set_status("已对齐，继续向下滚动".to_string(), false);
             }
             AddOutcome::NoScroll => {}
-            AddOutcome::NoOverlap {
-                fixed_header,
-                fixed_footer,
-            } => {
-                let status = if fixed_header || fixed_footer {
-                    "未找到重叠：可能有固定页头/页脚".to_string()
-                } else {
-                    "未找到重叠，请慢一点滚动".to_string()
-                };
-                self.set_status(status, true);
+            AddOutcome::NoOverlap => {
+                self.set_status("未能拼接，请回滚至上次拼接位置".to_string(), true);
             }
             AddOutcome::Ambiguous => {
-                self.set_status("页面内容重复，请慢一点滚动".to_string(), true);
+                self.set_status("重叠不明确，请回滚后小步滚动".to_string(), true);
+            }
+            AddOutcome::Backward => {
+                self.set_status("已向上滚动，请回到上次拼接位置".to_string(), true);
             }
             AddOutcome::SizeMismatch => {
                 self.set_status("画面尺寸变化，无法拼接".to_string(), true);
@@ -897,6 +894,7 @@ impl Session {
             return;
         };
         self.action = Some(if index == 0 {
+            self.tick();
             Action::Copy
         } else {
             Action::Cancel
