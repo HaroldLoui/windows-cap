@@ -144,6 +144,51 @@ pub fn put_text(text: &str) -> Result<()> {
         .unwrap_or_else(|| AppError::msg("剪贴板被其他程序占用")))
 }
 
+/// 读回剪贴板文本；剪贴板被占用或没有文本时返回错误。
+pub fn get_text() -> Result<String> {
+    let mut last_error: Option<windows::core::Error> = None;
+    for attempt in 0..3 {
+        match unsafe { OpenClipboard(None) } {
+            Ok(()) => {
+                let result = unsafe {
+                    (|| -> Result<String> {
+                        if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
+                            return Err(AppError::msg("剪贴板中没有文本"));
+                        }
+                        let handle = GetClipboardData(CF_UNICODETEXT)?;
+                        if handle.0.is_null() {
+                            return Err(AppError::msg("剪贴板文本为空"));
+                        }
+                        let pointer = GlobalLock(HGLOBAL(handle.0)) as *const u16;
+                        if pointer.is_null() {
+                            return Err(AppError::msg("读取剪贴板文本失败"));
+                        }
+                        let mut length = 0usize;
+                        while *pointer.add(length) != 0 {
+                            length += 1;
+                        }
+                        let text =
+                            String::from_utf16_lossy(std::slice::from_raw_parts(pointer, length));
+                        let _ = GlobalUnlock(HGLOBAL(handle.0));
+                        Ok(text)
+                    })()
+                };
+                let _ = unsafe { CloseClipboard() };
+                return result;
+            }
+            Err(error) => {
+                last_error = Some(error);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+    }
+    Err(last_error
+        .map(AppError::from)
+        .unwrap_or_else(|| AppError::msg("剪贴板被其他程序占用")))
+}
+
 /// 读回剪贴板中 `CF_DIB` 的字节数；没有该格式时返回 `None`。
 pub fn probe_dib() -> Result<Option<usize>> {
     unsafe {

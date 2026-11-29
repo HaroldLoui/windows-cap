@@ -102,6 +102,8 @@ pub enum ToolbarAction {
     Window,
     HighlightAlpha,
     ArrowStyle,
+    TextBackground,
+    RegionInput,
     Copy,
     Save,
     Cancel,
@@ -130,6 +132,7 @@ pub struct ToolbarState {
     pub can_pin: bool,
     pub can_long: bool,
     pub can_window: bool,
+    pub can_region: bool,
 }
 
 /// 内置矢量图标。
@@ -143,6 +146,8 @@ enum Icon {
     Window,
     HighlightAlpha,
     ArrowStyle,
+    TextBackground,
+    RegionInput,
     Copy,
     Save,
     Close,
@@ -198,6 +203,9 @@ impl Toolbar {
         if state.can_window {
             pin_actions.push((Icon::Window, ToolbarAction::Window, true));
         }
+        if state.can_region {
+            pin_actions.push((Icon::RegionInput, ToolbarAction::RegionInput, true));
+        }
         pin_actions.push((Icon::Copy, ToolbarAction::Copy, true));
         pin_actions.push((Icon::Save, ToolbarAction::Save, true));
         pin_actions.push((Icon::Close, ToolbarAction::Cancel, true));
@@ -207,6 +215,7 @@ impl Toolbar {
         let style = match state.tool {
             Tool::Highlight => Some((Icon::HighlightAlpha, ToolbarAction::HighlightAlpha)),
             Tool::Arrow => Some((Icon::ArrowStyle, ToolbarAction::ArrowStyle)),
+            Tool::Text => Some((Icon::TextBackground, ToolbarAction::TextBackground)),
             _ => None,
         };
         let style_width = if style.is_some() { cell + gap } else { 0 };
@@ -1134,6 +1143,73 @@ unsafe fn draw_icon(graphics: *mut GpGraphics, icon: Icon, x: f32, y: f32, s: f3
                     u(1.6),
                 );
             }
+            Icon::TextBackground => {
+                stroke_rect(
+                    graphics,
+                    x + u(2.0),
+                    y + u(3.0),
+                    u(14.0),
+                    u(12.0),
+                    color,
+                    u(1.3),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(6.0),
+                    y + u(5.0),
+                    x + u(6.0),
+                    y + u(13.0),
+                    color,
+                    u(1.4),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(6.0),
+                    y + u(5.0),
+                    x + u(12.0),
+                    y + u(5.0),
+                    color,
+                    u(1.4),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(9.0),
+                    y + u(5.0),
+                    x + u(9.0),
+                    y + u(13.0),
+                    color,
+                    u(1.4),
+                );
+            }
+            Icon::RegionInput => {
+                stroke_rect(
+                    graphics,
+                    x + u(3.0),
+                    y + u(3.0),
+                    u(12.0),
+                    u(12.0),
+                    color,
+                    u(1.3),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(1.0),
+                    y + u(9.0),
+                    x + u(17.0),
+                    y + u(9.0),
+                    color,
+                    u(1.0),
+                );
+                stroke_line(
+                    graphics,
+                    x + u(9.0),
+                    y + u(1.0),
+                    x + u(9.0),
+                    y + u(17.0),
+                    color,
+                    u(1.0),
+                );
+            }
             Icon::Close => {
                 stroke_line(
                     graphics,
@@ -1203,6 +1279,7 @@ mod tests {
             can_pin: true,
             can_long: true,
             can_window: true,
+            can_region: true,
         }
     }
 

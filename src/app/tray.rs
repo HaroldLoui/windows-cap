@@ -31,6 +31,9 @@ pub enum TrayCommand {
     OpenConfig,
     OpenLogs,
     OpenScreenshots,
+    ExportConfig,
+    ImportConfig,
+    ResetConfig,
     About,
     CloseAllPins,
     ToggleAutostart,
@@ -47,11 +50,14 @@ impl TrayCommand {
             Self::OpenConfig => 4,
             Self::OpenLogs => 5,
             Self::OpenScreenshots => 6,
-            Self::About => 7,
-            Self::CloseAllPins => 8,
-            Self::ToggleAutostart => 9,
-            Self::DownloadUpdate => 10,
-            Self::Quit => 11,
+            Self::ExportConfig => 7,
+            Self::ImportConfig => 8,
+            Self::ResetConfig => 9,
+            Self::About => 10,
+            Self::CloseAllPins => 11,
+            Self::ToggleAutostart => 12,
+            Self::DownloadUpdate => 13,
+            Self::Quit => 14,
         }
     }
 
@@ -63,11 +69,14 @@ impl TrayCommand {
             4 => Some(Self::OpenConfig),
             5 => Some(Self::OpenLogs),
             6 => Some(Self::OpenScreenshots),
-            7 => Some(Self::About),
-            8 => Some(Self::CloseAllPins),
-            9 => Some(Self::ToggleAutostart),
-            10 => Some(Self::DownloadUpdate),
-            11 => Some(Self::Quit),
+            7 => Some(Self::ExportConfig),
+            8 => Some(Self::ImportConfig),
+            9 => Some(Self::ResetConfig),
+            10 => Some(Self::About),
+            11 => Some(Self::CloseAllPins),
+            12 => Some(Self::ToggleAutostart),
+            13 => Some(Self::DownloadUpdate),
+            14 => Some(Self::Quit),
             _ => None,
         }
     }
@@ -132,6 +141,21 @@ fn menu_entries(
             checked: false,
         },
         MenuEntry::Item {
+            id: TrayCommand::ExportConfig.id(),
+            label: "导出配置到剪贴板".to_string(),
+            checked: false,
+        },
+        MenuEntry::Item {
+            id: TrayCommand::ImportConfig.id(),
+            label: "从剪贴板导入配置".to_string(),
+            checked: false,
+        },
+        MenuEntry::Item {
+            id: TrayCommand::ResetConfig.id(),
+            label: "恢复默认配置".to_string(),
+            checked: false,
+        },
+        MenuEntry::Item {
             id: TrayCommand::About.id(),
             label: "关于".to_string(),
             checked: false,
@@ -177,6 +201,7 @@ impl Tray {
             return Err(AppError::msg("添加托盘图标失败"));
         }
 
+        let mut overflow_hint = false;
         unsafe {
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
@@ -188,22 +213,37 @@ impl Tray {
                 guidItem: windows::core::GUID::default(),
             };
             match Shell_NotifyIconGetRect(&identifier) {
-                Ok(rect) => ::log::info!(
-                    "tray icon registered: ({}, {})-({}, {})",
-                    rect.left,
-                    rect.top,
-                    rect.right,
-                    rect.bottom
-                ),
-                Err(error) => ::log::warn!("tray icon rect query failed: {error}"),
+                Ok(rect) => {
+                    if rect.right <= rect.left || rect.bottom <= rect.top {
+                        overflow_hint = true;
+                    }
+                    ::log::info!(
+                        "tray icon registered: ({}, {})-({}, {})",
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom
+                    );
+                }
+                Err(error) => {
+                    overflow_hint = true;
+                    ::log::warn!("tray icon rect query failed: {error}");
+                }
             }
         }
 
-        Ok(Self {
+        let tray = Self {
             hwnd,
             icon,
             added: true,
-        })
+        };
+        if overflow_hint {
+            tray.notify(
+                "如果看不到 window-cap 图标，请在 Win11 托盘溢出区把它固定出来",
+                false,
+            );
+        }
+        Ok(tray)
     }
 
     /// 更新悬停提示。
@@ -372,6 +412,9 @@ mod tests {
         assert!(labels.iter().any(|label| label == "打开配置"));
         assert!(labels.iter().any(|label| label == "打开日志目录"));
         assert!(labels.iter().any(|label| label == "打开截图目录"));
+        assert!(labels.iter().any(|label| label == "导出配置到剪贴板"));
+        assert!(labels.iter().any(|label| label == "从剪贴板导入配置"));
+        assert!(labels.iter().any(|label| label == "恢复默认配置"));
         assert!(labels.iter().any(|label| label == "关于"));
         assert!(labels.iter().any(|label| label == "关闭全部贴图"));
         assert!(labels.iter().any(|label| label == "开机自启"));
@@ -394,7 +437,7 @@ mod tests {
                 ids.push(id);
             }
         }
-        assert_eq!(ids.len(), 10);
+        assert_eq!(ids.len(), 13);
     }
 
     #[test]

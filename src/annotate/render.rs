@@ -7,12 +7,13 @@ use windows::Win32::Graphics::GdiPlus::{
     GdipCreateFontFamilyFromName, GdipCreateFromHDC, GdipCreatePen1, GdipCreateSolidFill,
     GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily,
     GdipDeleteGraphics, GdipDeletePen, GdipDeleteStringFormat, GdipDrawEllipse, GdipDrawLine,
-    GdipDrawLines, GdipDrawRectangle, GdipDrawString, GdipFillEllipse, GdipFillPolygon, GdipFlush,
-    GdipSetPageUnit, GdipSetSmoothingMode, GdipSetStringFormatAlign, GdipSetStringFormatFlags,
-    GdipSetStringFormatLineAlign, GdipSetTextRenderingHint, GdipTranslateWorldTransform, GpBrush,
-    GpFont, GpFontCollection, GpFontFamily, GpGraphics, GpPen, GpSolidFill, GpStringFormat,
-    MatrixOrderAppend, PointF, RectF, SmoothingModeAntiAlias, Status, StringAlignmentCenter,
-    StringFormatFlagsNoWrap, TextRenderingHintAntiAliasGridFit, UnitPixel,
+    GdipDrawLines, GdipDrawRectangle, GdipDrawString, GdipFillEllipse, GdipFillPolygon,
+    GdipFillRectangle, GdipFlush, GdipMeasureString, GdipSetPageUnit, GdipSetSmoothingMode,
+    GdipSetStringFormatAlign, GdipSetStringFormatFlags, GdipSetStringFormatLineAlign,
+    GdipSetTextRenderingHint, GdipTranslateWorldTransform, GpBrush, GpFont, GpFontCollection,
+    GpFontFamily, GpGraphics, GpPen, GpSolidFill, GpStringFormat, MatrixOrderAppend, PointF, RectF,
+    SmoothingModeAntiAlias, Status, StringAlignmentCenter, StringFormatFlagsNoWrap,
+    TextRenderingHintAntiAliasGridFit, UnitPixel,
 };
 use windows::core::{PCWSTR, w};
 
@@ -188,6 +189,7 @@ fn draw_kind(graphics: *mut GpGraphics, shape: &Shape) -> Result<()> {
                 text,
                 size,
                 max_width,
+                background,
             } => {
                 draw_text_at(
                     graphics,
@@ -197,6 +199,7 @@ fn draw_kind(graphics: *mut GpGraphics, shape: &Shape) -> Result<()> {
                     *size,
                     color,
                     *max_width,
+                    *background,
                 )?;
             }
             // 步骤 3：绘制序号；马赛克由 draw_shape 的像素路径处理。
@@ -247,6 +250,7 @@ fn draw_kind(graphics: *mut GpGraphics, shape: &Shape) -> Result<()> {
 }
 
 /// 在指定位置绘制文本。
+#[allow(clippy::too_many_arguments)]
 fn draw_text_at(
     graphics: *mut GpGraphics,
     text: &str,
@@ -255,6 +259,7 @@ fn draw_text_at(
     size: f32,
     color: u32,
     max_width: f32,
+    background: u32,
 ) -> Result<()> {
     let rect = RectF {
         X: x,
@@ -262,7 +267,16 @@ fn draw_text_at(
         Width: if max_width > 0.0 { max_width } else { 4000.0 },
         Height: 4000.0,
     };
-    draw_text(graphics, text, rect, size, color, false, max_width > 0.0)
+    draw_text(
+        graphics,
+        text,
+        rect,
+        size,
+        color,
+        false,
+        max_width > 0.0,
+        background,
+    )
 }
 
 /// 在矩形内居中绘制文本。
@@ -273,10 +287,11 @@ fn draw_text_centered(
     size: f32,
     color: u32,
 ) -> Result<()> {
-    draw_text(graphics, text, rect, size, color, true, false)
+    draw_text(graphics, text, rect, size, color, true, false, 0)
 }
 
 /// 绘制文本并释放临时 GDI+ 对象。
+#[allow(clippy::too_many_arguments)]
 fn draw_text(
     graphics: *mut GpGraphics,
     text: &str,
@@ -285,6 +300,7 @@ fn draw_text(
     color: u32,
     centered: bool,
     wrap: bool,
+    background: u32,
 ) -> Result<()> {
     unsafe {
         let mut family: *mut GpFontFamily = null_mut();
@@ -322,6 +338,37 @@ fn draw_text(
         }
         if status.0 == 0 {
             let wide: Vec<u16> = text.encode_utf16().collect();
+            // 文字背景：按实际排版边界填充，避免只按估算宽度盖住/漏掉文字。
+            if background != 0 {
+                let mut bounds = RectF::default();
+                let measured = GdipMeasureString(
+                    graphics,
+                    PCWSTR::from_raw(wide.as_ptr()),
+                    wide.len() as i32,
+                    font,
+                    &rect,
+                    format,
+                    &mut bounds,
+                    null_mut(),
+                    null_mut(),
+                );
+                if measured.0 == 0 {
+                    let mut background_brush: *mut GpSolidFill = null_mut();
+                    if GdipCreateSolidFill(background, &mut background_brush).0 == 0
+                        && !background_brush.is_null()
+                    {
+                        let _ = GdipFillRectangle(
+                            graphics,
+                            background_brush as *mut GpBrush,
+                            bounds.X,
+                            bounds.Y,
+                            bounds.Width,
+                            bounds.Height,
+                        );
+                        let _ = GdipDeleteBrush(background_brush as *mut GpBrush);
+                    }
+                }
+            }
             status = GdipDrawString(
                 graphics,
                 PCWSTR::from_raw(wide.as_ptr()),

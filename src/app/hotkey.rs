@@ -632,6 +632,9 @@ impl App {
             TrayCommand::OpenConfig => self.open_config_file(),
             TrayCommand::OpenLogs => self.open_logs_dir(),
             TrayCommand::OpenScreenshots => self.open_screenshots_dir(),
+            TrayCommand::ExportConfig => self.export_config(),
+            TrayCommand::ImportConfig => self.import_config(),
+            TrayCommand::ResetConfig => self.reset_config(),
             TrayCommand::About => self.show_about(),
             TrayCommand::CloseAllPins => crate::ui::pin::close_all(),
             TrayCommand::ToggleAutostart => self.toggle_autostart(),
@@ -672,6 +675,51 @@ impl App {
         if let Err(error) = std::process::Command::new("explorer").arg(dir).spawn() {
             self.notify(&format!("打开{label}失败: {error}"), true);
         }
+    }
+
+    fn export_config(&self) {
+        match toml::to_string_pretty(&self.config) {
+            Ok(text) => match clipboard::put_text(&text) {
+                Ok(()) => self.notify("配置已复制到剪贴板", false),
+                Err(error) => self.notify(&format!("复制配置失败: {error}"), true),
+            },
+            Err(error) => self.notify(&format!("序列化配置失败: {error}"), true),
+        }
+    }
+
+    fn import_config(&mut self) {
+        let text = match clipboard::get_text() {
+            Ok(text) => text,
+            Err(error) => {
+                self.notify(&format!("读取剪贴板失败: {error}"), true);
+                return;
+            }
+        };
+        let config = match toml::from_str::<Config>(&text) {
+            Ok(config) => config.sanitize(),
+            Err(error) => {
+                self.notify(&format!("配置格式错误: {error}"), true);
+                return;
+            }
+        };
+        if let Err(error) = config.save(&self.config_path) {
+            self.notify(&format!("保存配置失败: {error}"), true);
+            return;
+        }
+        self.config = config;
+        let _ = self.apply_hotkeys();
+        self.notify("配置已从剪贴板导入", false);
+    }
+
+    fn reset_config(&mut self) {
+        let config = Config::default();
+        if let Err(error) = config.save(&self.config_path) {
+            self.notify(&format!("保存默认配置失败: {error}"), true);
+            return;
+        }
+        self.config = config;
+        let _ = self.apply_hotkeys();
+        self.notify("已恢复默认配置", false);
     }
 
     fn show_about(&self) {

@@ -56,6 +56,8 @@ pub enum ShapeKind {
         size: f32,
         /// 自动换行宽度（像素）；0 表示不换行。
         max_width: f32,
+        /// 文字背景色（ARGB）；0 表示无背景。
+        background: u32,
     },
     Mosaic {
         a: Point,

@@ -24,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
     HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
     IDC_SIZENWSE, IDC_SIZEWE, IsWindow, KillTimer, LoadCursorW, MSG, PostThreadMessageW, SW_SHOW,
-    SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_APP, WM_CREATE, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN,
+    SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, WM_APP, WM_CREATE, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
     WM_SETCURSOR, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -142,8 +142,10 @@ pub fn select(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Res
             width: 4.0,
             highlight_alpha: 0x80,
             arrow_filled: true,
+            text_background: 0,
             drag: None,
             text_editor: None,
+            region_editor: false,
             text_scale: 1.0,
             toolbar: None,
             result: None,
@@ -360,8 +362,11 @@ struct Overlay {
     width: f32,
     highlight_alpha: u8,
     arrow_filled: bool,
+    text_background: u32,
     drag: Option<Drag>,
     text_editor: Option<TextEditor>,
+    /// 输入框是否为“精确选区 x,y,w,h”。
+    region_editor: bool,
     /// 打开文字输入框时的缩放系数。
     text_scale: f32,
     toolbar: Option<Toolbar>,
@@ -530,6 +535,7 @@ impl Overlay {
                 can_pin: self.allow_pin,
                 can_long: self.allow_long && !self.has_shapes(),
                 can_window: self.window.is_some() && !self.has_shapes(),
+                can_region: !self.has_shapes(),
             };
             toolbar = Some(Toolbar::layout(rect, host, scale, &state));
             if let Some(layout) = toolbar.as_mut() {
@@ -646,6 +652,42 @@ impl Overlay {
         }
     }
 
+    /// 打开“精确选区”输入框，内容为 x,y,w,h。
+    fn open_region_editor(&mut self) {
+        if self.text_editor.is_some() {
+            return;
+        }
+        let rect = self
+            .selection
+            .rect()
+            .unwrap_or_else(|| RectI::new(self.area.x + 8, self.area.y + 8, 400, 300));
+        self.compose();
+        let scale = self.ui_scale.max(1.0);
+        match TextEditor::open(
+            self.hwnd,
+            (24, 24),
+            (0, 0),
+            scale,
+            14.0 * scale,
+            &self.composed,
+        ) {
+            Ok(editor) => {
+                let initial = format!("{},{},{},{}", rect.x, rect.y, rect.width, rect.height);
+                let wide = crate::ui::kit::text::wide(&initial);
+                unsafe {
+                    let _ = SetWindowTextW(editor.hwnd, PCWSTR(wide.as_ptr()));
+                }
+                self.text_editor = Some(editor);
+                self.region_editor = true;
+                self.tooltip_action = None;
+                self.invalidate();
+            }
+            Err(error) => {
+                ::log::warn!("region input open failed: {error}");
+            }
+        }
+    }
+
     /// 关闭输入框，并把非空文字提交为标注。
     fn commit_text(&mut self) {
         // 步骤 1：读取文字、锚点与宽度后销毁输入框。
@@ -657,8 +699,22 @@ impl Overlay {
         let position = editor.doc_position;
         let (editor_width, _) = editor.size();
         drop(editor);
+        let region_mode = std::mem::take(&mut self.region_editor);
 
-        // 步骤 2：非空文字转为文档坐标下的标注，并恢复遮罩焦点。
+        // 步骤 2：精确选区模式只更新选区，不生成文字标注。
+        if region_mode {
+            if let Some(rect) = parse_region_text(&text, self.area) {
+                self.selection.set_selection(rect);
+            }
+            unsafe {
+                let _ = SetFocus(Some(self.hwnd));
+            }
+            self.refresh_toolbar();
+            self.invalidate();
+            return;
+        }
+
+        // 步骤 3：非空文字转为文档坐标下的标注，并恢复遮罩焦点。
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             let max_width = self
@@ -672,6 +728,7 @@ impl Overlay {
                     text,
                     size: 24.0 * (self.width / 4.0).clamp(0.75, 2.0) * self.text_scale.max(1.0),
                     max_width,
+                    background: self.text_background,
                 },
                 self.color,
                 self.width,
@@ -692,6 +749,7 @@ impl Overlay {
 
     /// 放弃当前文字输入并关闭输入框。
     fn cancel_text(&mut self) {
+        self.region_editor = false;
         self.close_text_editor();
         self.invalidate();
     }
@@ -1427,6 +1485,17 @@ impl Overlay {
             ToolbarAction::ArrowStyle => {
                 self.arrow_filled = !self.arrow_filled;
             }
+            ToolbarAction::TextBackground => {
+                self.text_background = match self.text_background {
+                    0 => 0xCC1E1E1E,
+                    0xCC1E1E1E => 0xE6FFFFFF,
+                    _ => 0,
+                };
+            }
+            ToolbarAction::RegionInput => {
+                self.open_region_editor();
+                return;
+            }
             ToolbarAction::Copy => {
                 self.confirm(OutputAction::Copy);
                 return;
@@ -2104,6 +2173,8 @@ fn tooltip_text(action: ToolbarAction, tool: Tool) -> String {
         ToolbarAction::Window => "截窗口".to_string(),
         ToolbarAction::HighlightAlpha => "高亮透明度".to_string(),
         ToolbarAction::ArrowStyle => "箭头样式（实心/开放）".to_string(),
+        ToolbarAction::TextBackground => "文字背景".to_string(),
+        ToolbarAction::RegionInput => "精确选区 x,y,w,h".to_string(),
         ToolbarAction::Save => "保存 (Ctrl+S)".to_string(),
         ToolbarAction::Cancel => "关闭 (Esc)".to_string(),
         ToolbarAction::Noop => String::new(),
@@ -2113,6 +2184,21 @@ fn tooltip_text(action: ToolbarAction, tool: Tool) -> String {
 /// 取 LPARAM 低 16 位的带符号值。
 fn loword(value: isize) -> i32 {
     ((value as usize) & 0xFFFF) as u16 as i16 as i32
+}
+
+/// 解析 `x,y,w,h`，并要求区域在虚拟桌面内。
+fn parse_region_text(text: &str, area: VirtualScreen) -> Option<RectI> {
+    let mut values = text
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<i32>().ok());
+    let rect = RectI::new(
+        values.next()?,
+        values.next()?,
+        values.next()?,
+        values.next()?,
+    );
+    (rect.width > 1 && rect.height > 1 && area.contains(rect)).then_some(rect)
 }
 
 /// 取 LPARAM 高 16 位的带符号值。
