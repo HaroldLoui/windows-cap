@@ -1,17 +1,15 @@
 //! 贴图窗口：置顶悬浮卡片，支持拖动、缩放、复制、保存与关闭。
 
 use std::ffi::c_void;
-use std::mem::size_of;
 use std::ptr::null_mut;
 
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
-    CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_GUI_FONT,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetStockObject, HFONT,
-    HGDIOBJ, InvalidateRect, PAINTSTRUCT, ReleaseDC, SelectObject, SetWindowRgn,
+    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, BeginPaint, CreateRoundRectRgn, CreateSolidBrush,
+    DEFAULT_GUI_FONT, DeleteObject, EndPaint, FillRect, GetDC, GetStockObject, HFONT, HGDIOBJ,
+    InvalidateRect, PAINTSTRUCT, ReleaseDC, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -21,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     EnumWindows, GetClassNameW, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, IsWindow, MF_SEPARATOR, MF_STRING, PostMessageW, SW_SHOWNOACTIVATE,
+    GetWindowTextW, IsWindow, KillTimer, MF_SEPARATOR, MF_STRING, PostMessageW, SW_SHOWNOACTIVATE,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenu, ULW_ALPHA, UpdateLayeredWindow, WM_DESTROY,
@@ -33,6 +31,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::capture::Frame;
 use crate::output::{clipboard, files};
+use crate::platform::dib::Dib;
 use crate::ui::kit::text as kit_text;
 use crate::ui::kit::text::wide;
 use crate::ui::toolbar::{PIN_ACTIONS_HEIGHT, PIN_ACTIONS_WIDTH, paint_pin_actions};
@@ -47,6 +46,8 @@ const MIN_SIZE: i32 = 40;
 const MAX_SIZE: i32 = 8000;
 const HINT_TIMER: usize = 1;
 const ZOOM_TIMER: usize = 1;
+const LAYER_CACHE_TIMER: usize = 2;
+const LAYER_CACHE_MS: u32 = 400;
 const ZOOM_HIDE_MS: u32 = 900;
 const WM_MOUSELEAVE_EVENT: u32 = 0x02A3;
 const HINT_TEXT: &str = "已贴图 · 拖动移动 · Ctrl+滚轮缩放 · Esc/双击关闭";
@@ -72,6 +73,7 @@ struct PinState {
     zoom: HWND,
     actions: HWND,
     opacity: u8,
+    layer: Option<Dib>,
 }
 
 /// 贴图操作条的运行时状态。
@@ -96,6 +98,7 @@ pub fn show(image: Frame) -> Result<()> {
             zoom: HWND(null_mut()),
             actions: HWND(null_mut()),
             opacity: 255,
+            layer: None,
         }));
         let width = (*raw_state).image.width as i32;
         let height = (*raw_state).image.height as i32;
@@ -130,7 +133,9 @@ pub fn show(image: Frame) -> Result<()> {
                     window_height,
                     SWP_SHOWWINDOW | SWP_NOACTIVATE,
                 );
-                update_layer(hwnd);
+                if let Some(pin) = state(hwnd) {
+                    update_layer(hwnd, pin);
+                }
                 let hint = show_hint(hwnd, HintPlacement::Right, HINT_TEXT, 3200);
                 let actions = create_actions(hwnd);
                 if let Some(pin) = state(hwnd) {
@@ -175,101 +180,87 @@ unsafe fn state(hwnd: HWND) -> Option<&'static mut PinState> {
     unsafe { crate::ui::kit::window::state(hwnd) }
 }
 
-/// 生成带阴影的分层窗口位图并提交。
-unsafe fn update_layer(hwnd: HWND) {
+/// 同尺寸的连续更新复用位图；不透明度由分层窗口提交参数控制。
+unsafe fn update_layer(hwnd: HWND, pin: &mut PinState) {
     unsafe {
-        let Some(pin) = state(hwnd) else {
-            return;
-        };
         let mut rect = RECT::default();
         if GetClientRect(hwnd, &mut rect).is_err() {
             return;
         }
-        let width = rect.right.max(1);
-        let height = rect.bottom.max(1);
-        let content_width = (width - SHADOW * 2).max(1);
-        let content_height = (height - SHADOW * 2).max(1);
-
-        // 步骤 1：按窗口尺寸生成像素缓冲，内容区缩放，边缘绘制阴影。
-        let mut buffer = vec![0u8; (width * height * 4) as usize];
-
-        for y in 0..height {
-            for x in 0..width {
-                let index = ((y * width + x) * 4) as usize;
-                if x >= SHADOW && x < width - SHADOW && y >= SHADOW && y < height - SHADOW {
-                    let local_x = x - SHADOW;
-                    let local_y = y - SHADOW;
-                    let source_x = local_x * pin.image.width as i32 / content_width;
-                    let source_y = local_y * pin.image.height as i32 / content_height;
-                    let source = ((source_y * pin.image.width as i32 + source_x) * 4) as usize;
-                    buffer[index] = pin.image.bgra[source];
-                    buffer[index + 1] = pin.image.bgra[source + 1];
-                    buffer[index + 2] = pin.image.bgra[source + 2];
-                    buffer[index + 3] = 255;
-                } else {
-                    let dx = ((SHADOW - x).max(x - (width - SHADOW - 1))).max(0) as f32;
-                    let dy = ((SHADOW - y).max(y - (height - SHADOW - 1))).max(0) as f32;
-                    let distance = (dx * dx + dy * dy).sqrt();
-                    let falloff = (1.0 - distance / SHADOW as f32).clamp(0.0, 1.0);
-                    let alpha = (130.0 * falloff.powf(1.5)) as u8;
-                    buffer[index] = 0;
-                    buffer[index + 1] = 0;
-                    buffer[index + 2] = 0;
-                    buffer[index + 3] = alpha;
-                }
-            }
+        let width = rect.right.max(1) as u32;
+        let height = rect.bottom.max(1) as u32;
+        if !pin
+            .layer
+            .as_ref()
+            .is_some_and(|layer| layer.width == width && layer.height == height)
+        {
+            // 先释放旧尺寸，避免缩放时同时持有两张位图。
+            pin.layer = None;
+            let Ok(mut layer) = Dib::new(width, height) else {
+                return;
+            };
+            paint_layer(&pin.image, width as i32, height as i32, layer.pixels_mut());
+            pin.layer = Some(layer);
         }
-
-        // 步骤 2：创建自上而下的 32 位 DIB 并拷贝像素。
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = width;
-        info.bmiHeader.biHeight = -height;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = 0;
-        let memory_dc = CreateCompatibleDC(None);
-        let mut bits: *mut c_void = null_mut();
-        let Ok(bitmap) =
-            CreateDIBSection(Some(memory_dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-        else {
-            let _ = DeleteDC(memory_dc);
+        let Some(layer) = &pin.layer else {
             return;
         };
-        if !bits.is_null() {
-            std::ptr::copy_nonoverlapping(buffer.as_ptr(), bits as *mut u8, buffer.len());
-        }
-        let old = SelectObject(memory_dc, HGDIOBJ(bitmap.0));
 
-        // 步骤 3：按预乘 alpha 提交分层窗口；不透明度由 Alt+滚轮调整。
         let screen = GetDC(None);
-        let opacity = pin.opacity;
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: opacity,
+            SourceConstantAlpha: pin.opacity,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let size = SIZE {
-            cx: width,
-            cy: height,
+            cx: width as i32,
+            cy: height as i32,
         };
         let _ = UpdateLayeredWindow(
             hwnd,
             Some(screen),
             None,
             Some(&size),
-            Some(memory_dc),
+            Some(layer.dc),
             Some(&POINT { x: 0, y: 0 }),
             COLORREF(0),
             Some(&blend),
             ULW_ALPHA,
         );
-        // 步骤 4：恢复并释放 GDI 资源。
         let _ = ReleaseDC(None, screen);
-        SelectObject(memory_dc, old);
-        let _ = DeleteObject(HGDIOBJ(bitmap.0));
-        let _ = DeleteDC(memory_dc);
+        // Win32 保留已提交的像素，空闲时可以回收本地位图。
+        if SetTimer(Some(hwnd), LAYER_CACHE_TIMER, LAYER_CACHE_MS, None) == 0 {
+            pin.layer = None;
+        }
+    }
+}
+
+fn paint_layer(image: &Frame, width: i32, height: i32, pixels: &mut [u8]) {
+    let content_width = (width - SHADOW * 2).max(1);
+    let content_height = (height - SHADOW * 2).max(1);
+    for (y, row) in pixels.chunks_exact_mut(width as usize * 4).enumerate() {
+        let y = y as i32;
+        for (x, dst) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = x as i32;
+            if x >= SHADOW && x < width - SHADOW && y >= SHADOW && y < height - SHADOW {
+                let source_x = (x - SHADOW) * image.width as i32 / content_width;
+                let source_y = (y - SHADOW) * image.height as i32 / content_height;
+                let source = ((source_y * image.width as i32 + source_x) * 4) as usize;
+                *dst = [
+                    image.bgra[source],
+                    image.bgra[source + 1],
+                    image.bgra[source + 2],
+                    255,
+                ];
+            } else {
+                let dx = ((SHADOW - x).max(x - (width - SHADOW - 1))).max(0) as f32;
+                let dy = ((SHADOW - y).max(y - (height - SHADOW - 1))).max(0) as f32;
+                let distance = (dx * dx + dy * dy).sqrt();
+                let falloff = (1.0 - distance / SHADOW as f32).clamp(0.0, 1.0);
+                *dst = [0, 0, 0, (130.0 * falloff.powf(1.5)) as u8];
+            }
+        }
     }
 }
 
@@ -405,8 +396,11 @@ unsafe extern "system" fn pin_wndproc(
                 if alt && let Some(pin) = state(hwnd) {
                     let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                     let step = if delta > 0 { 10 } else { -10 };
-                    pin.opacity = (pin.opacity as i32 + step).clamp(40, 255) as u8;
-                    update_layer(hwnd);
+                    let opacity = (pin.opacity as i32 + step).clamp(40, 255) as u8;
+                    if opacity != pin.opacity {
+                        pin.opacity = opacity;
+                        update_layer(hwnd, pin);
+                    }
                     let percent = (pin.opacity as i32 * 100 / 255).clamp(0, 100);
                     show_toast(hwnd, &format!("不透明度 {percent}%"));
                 } else if ctrl && let Some(pin) = state(hwnd) {
@@ -438,12 +432,19 @@ unsafe extern "system" fn pin_wndproc(
                             new_h,
                             SWP_NOZORDER | SWP_NOACTIVATE,
                         );
-                        update_layer(hwnd);
-                        reposition_actions(hwnd);
                         let percent = ((new_content_w as f32 / pin.image.width as f32) * 100.0)
                             .round() as i32;
+                        update_layer(hwnd, pin);
+                        reposition_actions(hwnd);
                         show_zoom(hwnd, percent);
                     }
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == LAYER_CACHE_TIMER => {
+                let _ = KillTimer(Some(hwnd), LAYER_CACHE_TIMER);
+                if let Some(pin) = state(hwnd) {
+                    pin.layer = None;
                 }
                 LRESULT(0)
             }
@@ -1016,5 +1017,33 @@ unsafe extern "system" fn hint_wndproc(
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_layer_scales_into_opaque_pixels_and_keeps_the_shadow() {
+        let image = Frame {
+            width: 2,
+            height: 1,
+            origin: (0, 0),
+            bgra: vec![10, 20, 30, 0, 40, 50, 60, 0],
+        };
+        let width = 2 * SHADOW + 4;
+        let height = 2 * SHADOW + 2;
+        let mut pixels = vec![0xff; (width * height * 4) as usize];
+        paint_layer(&image, width, height, &mut pixels);
+        let pixels = pixels.as_chunks::<4>().0;
+        let sample = |x, y| pixels[(y * width + x) as usize];
+        assert_eq!(sample(0, 0), [0; 4]);
+        assert_eq!(sample(SHADOW, SHADOW), [10, 20, 30, 255]);
+        assert_eq!(sample(SHADOW + 1, SHADOW + 1), [10, 20, 30, 255]);
+        assert_eq!(sample(SHADOW + 2, SHADOW), [40, 50, 60, 255]);
+        let shadow = sample(SHADOW, SHADOW - 1);
+        assert_eq!(&shadow[..3], &[0; 3]);
+        assert!((1..130).contains(&shadow[3]));
     }
 }

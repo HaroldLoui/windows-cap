@@ -6,7 +6,7 @@ use windows::Win32::System::DataExchange::{
     IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 
 use crate::capture::Frame;
@@ -21,53 +21,56 @@ const DIB_HEADER_BYTES: usize = 40;
 
 /// 把画面以 `CF_DIB` 放入剪贴板。
 pub fn put(frame: &Frame) -> Result<()> {
-    let dib = encode_dib(frame);
-    let mut last_error: Option<windows::core::Error> = None;
-
-    // 剪贴板可能被其他程序短暂占用，最多重试 3 次。
-    for attempt in 0..3 {
-        match unsafe { OpenClipboard(None) } {
-            Ok(()) => {
-                let result = unsafe {
-                    (|| -> Result<()> {
-                        EmptyClipboard()?;
-
-                        let hglobal = GlobalAlloc(GMEM_MOVEABLE, dib.len())?;
-                        let pointer = GlobalLock(hglobal);
-                        if pointer.is_null() {
-                            let _ = GlobalFree(Some(hglobal));
-                            return Err(AppError::msg("GlobalLock 失败"));
-                        }
-                        // 写入剪贴板
-                        std::ptr::copy_nonoverlapping(dib.as_ptr(), pointer as *mut u8, dib.len());
-                        let _ = GlobalUnlock(hglobal);
-
-                        // 设置成功后所有权归系统；失败路径自行 GlobalFree。
-                        match SetClipboardData(CF_DIB, Some(HANDLE(hglobal.0))) {
-                            Ok(_) => Ok(()),
-                            Err(error) => {
-                                let _ = GlobalFree(Some(hglobal));
-                                Err(error.into())
-                            }
-                        }
-                    })()
-                };
-                let _ = unsafe { CloseClipboard() };
-                result?;
-                return Ok(());
-            }
-            Err(error) => {
-                last_error = Some(error);
-                if attempt < 2 {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-            }
-        }
+    let stride = (frame.width as usize).checked_mul(4).unwrap_or(0);
+    let pixels = frame.bgra.len();
+    if stride == 0
+        || frame.height == 0
+        || frame.width > i32::MAX as u32
+        || frame.height > i32::MAX as u32
+        || stride.checked_mul(frame.height as usize) != Some(pixels)
+        || u32::try_from(pixels).is_err()
+    {
+        return Err(AppError::msg("剪贴板图像尺寸与像素数据不一致"));
     }
 
-    Err(last_error
-        .map(AppError::from)
-        .unwrap_or_else(|| AppError::msg("剪贴板被其他程序占用")))
+    let size = DIB_HEADER_BYTES
+        .checked_add(pixels)
+        .filter(|&size| size <= isize::MAX as usize)
+        .ok_or_else(|| AppError::msg("剪贴板图像尺寸超出限制"))?;
+    // SAFETY: 内存已清零，仅锁定期间作为可变切片访问；提交成功后所有权归系统。
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size)?;
+        let result = (|| -> Result<()> {
+            let pointer = GlobalLock(memory);
+            if pointer.is_null() {
+                return Err(AppError::msg("GlobalLock 失败"));
+            }
+            write_dib(
+                frame,
+                stride,
+                std::slice::from_raw_parts_mut(pointer.cast(), size),
+            );
+            let _ = GlobalUnlock(memory);
+
+            // 编码完成再打开剪贴板，缩短持有时间。
+            for attempt in 0.. {
+                match OpenClipboard(None) {
+                    Ok(()) => break,
+                    Err(error) if attempt == 2 => return Err(error.into()),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                }
+            }
+            let result =
+                EmptyClipboard().and_then(|()| SetClipboardData(CF_DIB, Some(HANDLE(memory.0))));
+            let _ = CloseClipboard();
+            result?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = GlobalFree(Some(memory));
+        }
+        result
+    }
 }
 
 /// 在 `seconds` 秒后清空剪贴板；若期间用户复制了别的内容则保留。
@@ -209,34 +212,28 @@ pub fn probe_dib() -> Result<Option<usize>> {
 }
 
 /// 编码为 `BITMAPINFOHEADER` + 自底向上 BGRA（32bpp，alpha=255）。
-fn encode_dib(frame: &Frame) -> Vec<u8> {
-    let row_bytes = frame.width as usize * 4;
-    let pixel_bytes = row_bytes * frame.height as usize;
-    let mut out = vec![0u8; DIB_HEADER_BYTES + pixel_bytes];
-
+fn write_dib(frame: &Frame, stride: usize, out: &mut [u8]) {
     // 头部字段均为小端。
+    out[..DIB_HEADER_BYTES].fill(0);
     out[0..4].copy_from_slice(&(DIB_HEADER_BYTES as u32).to_le_bytes());
     out[4..8].copy_from_slice(&(frame.width as i32).to_le_bytes());
     out[8..12].copy_from_slice(&(frame.height as i32).to_le_bytes());
     out[12..14].copy_from_slice(&1u16.to_le_bytes());
     out[14..16].copy_from_slice(&32u16.to_le_bytes());
     out[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    out[20..24].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    out[20..24].copy_from_slice(&(frame.bgra.len() as u32).to_le_bytes());
 
-    for row in 0..frame.height as usize {
-        let source_row = (frame.height as usize - 1 - row) * row_bytes;
-        let target_row = DIB_HEADER_BYTES + row * row_bytes;
-        for column in 0..frame.width as usize {
-            let source = source_row + column * 4;
-            let target = target_row + column * 4;
-            out[target] = frame.bgra[source];
-            out[target + 1] = frame.bgra[source + 1];
-            out[target + 2] = frame.bgra[source + 2];
-            out[target + 3] = 255;
+    let source = frame.bgra.chunks_exact(stride).rev();
+    for (dst, src) in out[DIB_HEADER_BYTES..].chunks_exact_mut(stride).zip(source) {
+        for (dst, src) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0)
+        {
+            *dst = [src[0], src[1], src[2], 255];
         }
     }
-
-    out
 }
 
 #[cfg(test)]
@@ -257,7 +254,8 @@ mod tests {
             ],
         };
 
-        let dib = encode_dib(&frame);
+        let mut dib = [0xff; DIB_HEADER_BYTES + 16];
+        write_dib(&frame, 8, &mut dib);
         assert_eq!(dib.len(), DIB_HEADER_BYTES + 16);
         assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
         assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 2);
@@ -266,6 +264,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
         assert_eq!(u32::from_le_bytes(dib[16..20].try_into().unwrap()), 0);
         assert_eq!(u32::from_le_bytes(dib[20..24].try_into().unwrap()), 16);
+        assert_eq!(&dib[24..40], &[0; 16]);
 
         // 第一行数据应来自图像最后一行；alpha 统一为 255。
         assert_eq!(&dib[40..44], &[255, 0, 0, 255]);

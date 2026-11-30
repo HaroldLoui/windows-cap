@@ -1,7 +1,9 @@
 //! 文件输出：PNG 编码、原子写、默认路径。
 
-use std::io::Cursor;
+use std::fs::OpenOptions;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
@@ -10,23 +12,14 @@ use crate::util::error::{AppError, Result};
 
 /// 把画面编码为 PNG 并原子写入目标路径（先写临时文件，再 rename）。
 pub fn save_png(frame: &Frame, path: &Path) -> Result<()> {
-    // BGRA -> RGBA，alpha 统一为不透明。
-    let mut rgba = frame.bgra.clone();
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
+    let stride = (frame.width as usize).checked_mul(4).unwrap_or(0);
+    if stride == 0
+        || frame.height == 0
+        || stride.checked_mul(frame.height as usize) != Some(frame.bgra.len())
+    {
+        return Err(AppError::msg("图像尺寸与像素数据不一致"));
     }
 
-    let image = image::RgbaImage::from_raw(frame.width, frame.height, rgba)
-        .ok_or_else(|| AppError::msg("图像尺寸与像素数据不一致"))?;
-
-    let mut bytes = Vec::new();
-    image.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)?;
-    write_atomic(path, &bytes)
-}
-
-/// 写入字节，保证失败时目标路径不出现半成品。
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -34,22 +27,60 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
 
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| AppError::msg(format!("无效的输出路径: {}", path.display())))?;
+    if path.file_name().is_none() {
+        return Err(AppError::msg(format!("无效的输出路径: {}", path.display())));
+    }
 
-    let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(file_name);
-    temporary_name.push(".tmp");
-    let temporary = path.with_file_name(temporary_name);
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let (temporary, file) = loop {
+        let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".window-cap.{}.{serial}.tmp", std::process::id());
+        let temporary = path.with_file_name(name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
 
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, path)?;
-    Ok(())
+    let result = encode_png(frame, stride, BufWriter::new(file))
+        .and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result.map_err(AppError::from)
+}
+
+fn encode_png(frame: &Frame, stride: usize, mut output: impl Write) -> io::Result<()> {
+    let mut encoder = png::Encoder::new(&mut output, frame.width, frame.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::Adaptive);
+    let mut writer = encoder.write_header()?;
+    let mut stream = writer.stream_writer_with_size(64 * 1024)?;
+    let mut rgba = vec![0; stride];
+    for bgra in frame.bgra.chunks_exact(stride) {
+        for (dst, src) in rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(bgra.as_chunks::<4>().0)
+        {
+            *dst = [src[2], src[1], src[0], 255];
+        }
+        stream.write_all(&rgba)?;
+    }
+    stream.finish()?;
+    writer.finish()?;
+    output.flush()
 }
 
 /// 默认截图路径：`%USERPROFILE%\Pictures\Screenshots\Screen_<时间戳>.png`。
-#[allow(dead_code)] // P2 遮罩保存与 P4 托盘菜单会使用
 pub fn default_path() -> PathBuf {
     let directory = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
@@ -65,7 +96,6 @@ pub fn path_in(directory: &Path) -> PathBuf {
 }
 
 /// 本地时间戳：`YYYYMMDD_HHMMSS_mmm`。
-#[allow(dead_code)]
 fn timestamp() -> String {
     let time = unsafe { GetLocalTime() };
     format!(
@@ -133,5 +163,32 @@ mod tests {
         save_png(&frame, &path).expect("保存失败");
         assert!(path.exists());
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn png_replaces_existing_file_only_after_encoding() {
+        let directory = std::env::temp_dir().join(format!(
+            "window-cap-replace-{}-{}",
+            std::process::id(),
+            timestamp()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("capture.png");
+        std::fs::write(&path, b"original").unwrap();
+        let mut frame = Frame {
+            width: 1,
+            height: 1,
+            origin: (0, 0),
+            bgra: vec![],
+        };
+        assert!(save_png(&frame, &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+
+        frame.bgra = vec![12, 34, 56, 0];
+        save_png(&frame, &path).unwrap();
+        let pixels = image::open(&path).unwrap().into_rgba8();
+        assert_eq!(pixels.get_pixel(0, 0).0, [56, 34, 12, 255]);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

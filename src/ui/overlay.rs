@@ -5,12 +5,12 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect,
-    GetStockObject, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, NULL_BRUSH, PAINTSTRUCT, SRCCOPY,
-    SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
+    BeginPaint, BitBlt, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GdiFlush,
+    GetStockObject, HBRUSH, HDC, HFONT, HGDIOBJ, IntersectClipRect, InvalidateRect, NULL_BRUSH,
+    PAINTSTRUCT, RestoreDC, SRCCOPY, SaveDC, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -41,7 +41,7 @@ use crate::ui::kit::text::create_font;
 use crate::ui::selection::{EndResult, HANDLE_HIT_TOLERANCE, Handle, SelectionState};
 use crate::ui::text_edit::{TextEditor, WM_TEXT_CANCEL, WM_TEXT_COMMIT};
 use crate::ui::toolbar::{COLORS, TOOLS, Tool, Toolbar, ToolbarAction, ToolbarState};
-use crate::util::error::Result;
+use crate::util::error::{AppError, Result};
 
 const CLASS_NAME: PCWSTR = w!("window_cap_overlay");
 const WM_FINISHED: u32 = WM_APP + 1;
@@ -94,17 +94,7 @@ pub enum OverlayResult {
 
 /// 打开全屏遮罩，等待用户确认、贴图或取消。
 pub fn select(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Result<OverlayResult> {
-    // 步骤 1：准备压暗帧、合成缓冲与初始选区。
-    let dimmed = dim_bgra(&frame.bgra);
-    let dim = Dib::from_bgra(frame.width, frame.height, &dimmed)?;
-    let composed = Dib::new(area.width as u32, area.height as u32)?;
-
-    let mut selection = SelectionState::new();
-    let mut document = None;
-    if let Some(rect) = options.scripted {
-        selection.set_selection(rect);
-        document = Some(Document::from_frame(&frame, rect)?);
-    }
+    let mut overlay = Box::new(Overlay::new(frame, area, options)?);
 
     unsafe {
         // 步骤 2：注册窗口类并创建置顶遮罩窗口。
@@ -114,58 +104,6 @@ pub fn select(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Res
             overlay_wndproc,
             CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         );
-
-        let monitors = monitors();
-        let (cursor_x, cursor_y) = cursor_position();
-        let hint_monitor = host_monitor(&monitors, cursor_x, cursor_y, area);
-        ::log::debug!(
-            "overlay monitors={} hint={hint_monitor:?} cursor=({cursor_x}, {cursor_y})",
-            monitors.len()
-        );
-        let previous_foreground = GetForegroundWindow();
-
-        let mut overlay = Box::new(Overlay {
-            hwnd: HWND(null_mut()),
-            area,
-            monitors,
-            hint_monitor,
-            allow_pin: options.allow_pin,
-            allow_long: options.allow_long,
-            window: options.window,
-            frame,
-            dim,
-            composed,
-            document,
-            selection,
-            tool: Tool::Select,
-            color: COLORS[0],
-            width: 4.0,
-            highlight_alpha: 0x80,
-            text_background: 0,
-            drag: None,
-            text_editor: None,
-            editing_text: None,
-            region_editor: false,
-            text_scale: 1.0,
-            toolbar: None,
-            result: None,
-            pointer: Pointer::Cross,
-            fonts: Vec::new(),
-            accent: CreateSolidBrush(crate::ui::kit::theme::ACCENT_COLORREF),
-            white: CreateSolidBrush(crate::ui::kit::theme::OVERLAY_WHITE),
-            dark: CreateSolidBrush(crate::ui::kit::theme::OVERLAY_DARK),
-            ui_scale: 1.0,
-            started: Instant::now(),
-            first_paint_ms: None,
-            paints: 0,
-            paint_total_ms: 0.0,
-            toolbar_hover: None,
-            tooltip_action: None,
-            cursor: (cursor_x, cursor_y),
-            previous_foreground,
-            magnifier_on: false,
-            copied_color: None,
-        });
 
         let pointer = (&mut *overlay) as *mut Overlay;
         let hwnd = match CreateWindowExW(
@@ -387,13 +325,78 @@ struct Overlay {
     paint_total_ms: f64,
     cursor: (i32, i32),
     previous_foreground: HWND,
-    /// 上一帧是否绘制了放大镜，用于离开热区时擦除。
-    magnifier_on: bool,
     /// 刚复制的颜色（短暂显示在放大镜标签里）。
     copied_color: Option<String>,
 }
 
 impl Overlay {
+    fn new(frame: Frame, area: VirtualScreen, options: OverlayOptions) -> Result<Self> {
+        // 步骤 1：准备压暗帧、合成缓冲与初始选区。
+        let mut dim = Dib::new(frame.width, frame.height)?;
+        let pixels = dim.pixels_mut();
+        if pixels.len() != frame.bgra.len() {
+            return Err(AppError::msg("冻结帧尺寸与像素数据不一致"));
+        }
+        dim_bgra(&frame.bgra, pixels);
+        let composed = Dib::new(area.width as u32, area.height as u32)?;
+
+        let mut selection = SelectionState::new();
+        if let Some(rect) = options.scripted {
+            selection.set_selection(rect);
+        }
+
+        let monitors = monitors();
+        let (cursor_x, cursor_y) = cursor_position();
+        let hint_monitor = host_monitor(&monitors, cursor_x, cursor_y, area);
+        ::log::debug!(
+            "overlay monitors={} hint={hint_monitor:?} cursor=({cursor_x}, {cursor_y})",
+            monitors.len()
+        );
+        let previous_foreground = unsafe { GetForegroundWindow() };
+
+        Ok(Self {
+            hwnd: HWND(null_mut()),
+            area,
+            monitors,
+            hint_monitor,
+            allow_pin: options.allow_pin,
+            allow_long: options.allow_long,
+            window: options.window,
+            frame,
+            dim,
+            composed,
+            document: None,
+            selection,
+            tool: Tool::Select,
+            color: COLORS[0],
+            width: 4.0,
+            highlight_alpha: 0x80,
+            text_background: 0,
+            drag: None,
+            text_editor: None,
+            editing_text: None,
+            region_editor: false,
+            text_scale: 1.0,
+            toolbar: None,
+            result: None,
+            pointer: Pointer::Cross,
+            fonts: Vec::new(),
+            accent: unsafe { CreateSolidBrush(crate::ui::kit::theme::ACCENT_COLORREF) },
+            white: unsafe { CreateSolidBrush(crate::ui::kit::theme::OVERLAY_WHITE) },
+            dark: unsafe { CreateSolidBrush(crate::ui::kit::theme::OVERLAY_DARK) },
+            ui_scale: 1.0,
+            started: Instant::now(),
+            first_paint_ms: None,
+            paints: 0,
+            paint_total_ms: 0.0,
+            toolbar_hover: None,
+            tooltip_action: None,
+            cursor: (cursor_x, cursor_y),
+            previous_foreground,
+            copied_color: None,
+        })
+    }
+
     /// 整个虚拟屏幕的矩形（屏幕坐标）。
     fn area_rect(&self) -> RectI {
         RectI::new(self.area.x, self.area.y, self.area.width, self.area.height)
@@ -462,30 +465,30 @@ impl Overlay {
             .unwrap_or(false)
     }
 
-    /// 按当前选区创建或复用标注文档；已有标注时不重建。
-    fn setup_document(&mut self) -> Result<()> {
-        let Some(rect) = self.selection.rect() else {
-            self.document = None;
-            return Ok(());
-        };
-
-        let same = self
-            .document
-            .as_ref()
-            .map(|document| {
+    /// 选区变动后丢弃旧文档；同一选区保留撤销和重做记录。
+    fn selection_changed(&mut self) {
+        if let Some(document) = &self.document
+            && !document.has_shapes()
+            && !self.selection.rect().is_some_and(|rect| {
                 document.width() == rect.width as u32
                     && document.height() == rect.height as u32
                     && document.origin() == (rect.x, rect.y)
             })
-            .unwrap_or(false);
-        if same {
-            return Ok(());
+        {
+            self.document = None;
         }
-        if self.has_shapes() {
-            return Ok(());
+    }
+
+    /// 首次提交标注时再为选区建立文档。
+    fn add_shape(&mut self, shape: Shape) -> Result<()> {
+        if self.document.is_none() {
+            let rect = self
+                .selection
+                .rect()
+                .ok_or_else(|| AppError::msg("没有标注选区"))?;
+            self.document = Some(Document::from_frame(&self.frame, rect)?);
         }
-        self.document = Some(Document::from_frame(&self.frame, rect)?);
-        Ok(())
+        self.document.as_mut().expect("标注文档已建立").add(shape)
     }
 
     /// 把冻结帧中选区像素直接拷入合成缓冲，不重建文档。
@@ -556,7 +559,9 @@ impl Overlay {
         let selection = self.selection.rect();
         let rect = selection.unwrap_or_else(|| self.area_rect());
         match (&self.document, selection) {
-            (Some(document), Some(_)) => Some(document.export_frame((rect.x, rect.y))),
+            (Some(document), Some(_)) if document.has_shapes() => {
+                Some(document.export_frame((rect.x, rect.y)))
+            }
             _ => match self.frame.crop(rect) {
                 Ok(image) => Some(image),
                 Err(error) => {
@@ -709,7 +714,7 @@ impl Overlay {
         if region_mode {
             if let Some(rect) = parse_region_text(&text, self.area) {
                 self.selection.set_selection(rect);
-                let _ = self.setup_document();
+                self.selection_changed();
             }
             unsafe {
                 let _ = SetFocus(Some(self.hwnd));
@@ -752,9 +757,7 @@ impl Overlay {
                 self.color,
                 self.width,
             );
-            if let Some(document) = self.document.as_mut()
-                && let Err(error) = document.add(shape)
-            {
+            if let Err(error) = self.add_shape(shape) {
                 ::log::error!("添加文字失败: {error}");
             }
         }
@@ -817,66 +820,92 @@ impl Overlay {
         }
     }
 
-    /// 将背景、选区、预览与界面合成到后备 DIB。
+    /// 文字输入框需要读取完整的后备表面。
     fn compose(&mut self) {
+        let area = self.area_rect();
+        self.compose_region(self.to_local(area));
+    }
+
+    /// 只重建无效的后备像素；GDI 绘制也使用同一个裁剪范围。
+    fn compose_region(&mut self, dirty: RectI) {
+        let hdc = self.composed.dc;
         unsafe {
-            // 步骤 1：铺压暗的全屏背景。
-            let hdc = self.composed.dc;
+            let saved = SaveDC(hdc);
+            if saved == 0 {
+                return;
+            }
+            let region = IntersectClipRect(
+                hdc,
+                dirty.x,
+                dirty.y,
+                dirty.x + dirty.width,
+                dirty.y + dirty.height,
+            );
+            if region.0 > 1 {
+                self.compose_layers(hdc, dirty);
+            }
+            let _ = RestoreDC(hdc, saved);
+        }
+    }
+
+    fn compose_layers(&mut self, hdc: HDC, dirty: RectI) {
+        unsafe {
+            // 还原脏区中的背景。
             let _ = BitBlt(
                 hdc,
-                0,
-                0,
-                self.area.width,
-                self.area.height,
+                dirty.x,
+                dirty.y,
+                dirty.width,
+                dirty.height,
                 Some(self.dim.dc),
-                0,
-                0,
+                dirty.x,
+                dirty.y,
                 SRCCOPY,
             );
 
             // 步骤 2：无选区时只绘制操作提示与放大镜。
             let Some(current) = self.selection.current_rect() else {
                 self.draw_hint(hdc);
-                self.magnifier_on = self.magnifier_should_show();
-                if self.magnifier_on {
-                    self.draw_magnifier(hdc);
+                if self.magnifier_should_show() {
+                    self.draw_magnifier(hdc, dirty);
                 }
                 return;
             };
             let local = self.to_local(current);
 
             // 步骤 3：贴入选区亮区；有标注时用文档表面，拖动/缩放时无需重建文档。
-            let mut blitted_from_document = false;
-            if self.has_shapes()
-                && let Some(document) = &self.document
-                && document.origin() == (current.x, current.y)
-                && document.width() == current.width as u32
-                && document.height() == current.height as u32
-            {
-                let _ = BitBlt(
-                    hdc,
-                    local.x,
-                    local.y,
-                    current.width,
-                    current.height,
-                    Some(document.surface().dc),
-                    0,
-                    0,
-                    SRCCOPY,
-                );
-                blitted_from_document = true;
-            }
-            if !blitted_from_document {
-                self.copy_frame_region(current);
+            if let Some(visible) = intersect(local, dirty) {
+                if let Some(document) = &self.document
+                    && document.has_shapes()
+                    && document.origin() == (current.x, current.y)
+                    && document.width() == current.width as u32
+                    && document.height() == current.height as u32
+                {
+                    let _ = BitBlt(
+                        hdc,
+                        visible.x,
+                        visible.y,
+                        visible.width,
+                        visible.height,
+                        Some(document.surface().dc),
+                        visible.x - local.x,
+                        visible.y - local.y,
+                        SRCCOPY,
+                    );
+                } else {
+                    let _ = GdiFlush();
+                    self.copy_frame_region(self.to_screen(visible));
+                }
             }
 
             // 步骤 4：叠加正在拖拽的标注预览。
             if let Some(Drag::Shape(drag)) = &self.drag
-                && let Some(shape) = self.preview_shape(drag)
+                && let Some(shape) =
+                    self.drag_shape(drag.start, drag.current, drag.points.as_slice())
             {
                 match &shape.kind {
                     ShapeKind::Mosaic { .. } => {
-                        let outline = Shape::new(
+                        let outline: Shape = Shape::new(
                             ShapeKind::Rect {
                                 a: drag.start,
                                 b: drag.current,
@@ -894,15 +923,16 @@ impl Overlay {
 
             // 步骤 5：绘制选区边框、工具栏、提示与文字输入框。
             self.draw_chrome(hdc, current);
-            if let Some(toolbar) = &self.toolbar {
+            if let Some(toolbar) = &self.toolbar
+                && intersect(toolbar_damage(toolbar), dirty).is_some()
+            {
                 let font = self.font_for(toolbar.scale());
                 toolbar.paint(hdc, font, self.toolbar_hover);
             }
             self.draw_tooltip(hdc);
             self.draw_text_frame(hdc);
-            self.magnifier_on = self.magnifier_should_show();
-            if self.magnifier_on {
-                self.draw_magnifier(hdc);
+            if self.magnifier_should_show() {
+                self.draw_magnifier(hdc, dirty);
             }
         }
     }
@@ -917,20 +947,27 @@ impl Overlay {
             }
             let started = Instant::now();
 
-            // 步骤 1：合成完整画面到后备 DIB。
-            self.compose();
-            // 步骤 2：一次 BitBlt 上屏，避免逐层绘制闪烁。
-            let _ = BitBlt(
-                hdc,
-                0,
-                0,
-                self.area.width,
-                self.area.height,
-                Some(self.composed.dc),
-                0,
-                0,
-                SRCCOPY,
+            let rect = paint.rcPaint;
+            let dirty = RectI::new(
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
             );
+            if !dirty.is_empty() {
+                self.compose_region(dirty);
+                let _ = BitBlt(
+                    hdc,
+                    dirty.x,
+                    dirty.y,
+                    dirty.width,
+                    dirty.height,
+                    Some(self.composed.dc),
+                    dirty.x,
+                    dirty.y,
+                    SRCCOPY,
+                );
+            }
 
             let _ = EndPaint(self.hwnd, &paint);
 
@@ -951,7 +988,7 @@ impl Overlay {
     unsafe fn draw_chrome(&self, hdc: windows::Win32::Graphics::Gdi::HDC, rect: RectI) {
         unsafe {
             let local = self.to_local(rect);
-            let (host, scale) = self.host_of(rect);
+            let (_, scale) = self.host_of(rect);
             let thickness = ((2.0 * scale).round() as i32).max(1);
 
             fill(hdc, local.x, local.y, local.width, thickness, self.accent);
@@ -989,16 +1026,23 @@ impl Overlay {
                 }
             }
 
-            let label = format!("{} × {}", rect.width, rect.height);
-            let center_x = local.x + local.width / 2;
-            let label_y = if local.y > (40.0 * scale) as i32 {
-                local.y - ((18.0 * scale) as i32)
-            } else {
-                local.y + local.height + ((18.0 * scale) as i32)
-            };
-            let bounds = self.to_local(host.as_rect());
-            self.draw_chip(hdc, &label, center_x, label_y, scale, bounds);
+            let (label, bounds, scale) = self.selection_chip(rect);
+            self.paint_chip(hdc, &label, bounds, scale);
         }
+    }
+
+    fn selection_chip(&self, rect: RectI) -> (String, RectI, f32) {
+        let local = self.to_local(rect);
+        let (host, scale) = self.host_of(rect);
+        let label = format!("{} × {}", rect.width, rect.height);
+        let center_x = local.x + local.width / 2;
+        let y = if local.y > (40.0 * scale) as i32 {
+            local.y - ((18.0 * scale) as i32)
+        } else {
+            local.y + local.height + ((18.0 * scale) as i32)
+        };
+        let bounds = self.chip_rect(&label, center_x, y, scale, self.to_local(host.as_rect()));
+        (label, bounds, scale)
     }
 
     /// 绘制空选区时的操作提示：贴在鼠标起始所在显示器的顶部中间。
@@ -1032,23 +1076,38 @@ impl Overlay {
         bounds: RectI,
     ) {
         unsafe {
-            let font = self.font_for(scale);
-            let (text_width, text_height) = kit_text::text_size(hdc, text, font);
-            let padding_x = (10.0 * scale) as i32;
-            let padding_y = (5.0 * scale) as i32;
-            let width = text_width + padding_x * 2;
-            let height = text_height + padding_y * 2;
-            let left = (center_x - width / 2)
-                .clamp(bounds.x, (bounds.x + bounds.width - width).max(bounds.x));
-            let top = (center_y - height / 2)
-                .clamp(bounds.y, (bounds.y + bounds.height - height).max(bounds.y));
+            self.paint_chip(
+                hdc,
+                text,
+                self.chip_rect(text, center_x, center_y, scale, bounds),
+                scale,
+            );
+        }
+    }
 
-            let rect = windows::Win32::Foundation::RECT {
-                left,
-                top,
-                right: left + width,
-                bottom: top + height,
-            };
+    fn chip_rect(
+        &self,
+        text: &str,
+        center_x: i32,
+        center_y: i32,
+        scale: f32,
+        bounds: RectI,
+    ) -> RectI {
+        let font = self.font_for(scale);
+        let (text_width, text_height) =
+            unsafe { kit_text::text_size(self.composed.dc, text, font) };
+        let width = text_width + 2 * (10.0 * scale) as i32;
+        let height = text_height + 2 * (5.0 * scale) as i32;
+        let x =
+            (center_x - width / 2).clamp(bounds.x, (bounds.x + bounds.width - width).max(bounds.x));
+        let y = (center_y - height / 2)
+            .clamp(bounds.y, (bounds.y + bounds.height - height).max(bounds.y));
+        RectI::new(x, y, width, height)
+    }
+
+    unsafe fn paint_chip(&self, hdc: HDC, text: &str, rect: RectI, scale: f32) {
+        let rect = win_rect(rect);
+        unsafe {
             let _ = FillRect(hdc, &rect, self.dark);
             let _ = FrameRect(hdc, &rect, self.accent);
             let mut text_rect = rect;
@@ -1056,7 +1115,7 @@ impl Overlay {
                 hdc,
                 text,
                 &mut text_rect,
-                font,
+                self.font_for(scale),
                 crate::ui::kit::theme::OVERLAY_WHITE,
             );
         }
@@ -1235,76 +1294,86 @@ impl Overlay {
     }
 
     /// 绘制放大镜：采样像素、边框、十字线与颜色标签。
-    fn draw_magnifier(&mut self, hdc: HDC) {
+    fn draw_magnifier(&mut self, hdc: HDC, dirty: RectI) {
         let Some(layout) = self.magnifier_layout() else {
             return;
         };
-        let composed_width = self.composed.width as usize;
-        {
+        let image = RectI::new(layout.x, layout.y, layout.side, layout.side);
+        let (text, label) = self.magnifier_label(&layout);
+        if let Some(visible) = intersect(image, dirty) {
+            let composed_width = self.composed.width as usize;
+            unsafe {
+                let _ = GdiFlush();
+            }
             let frame = &self.frame;
             let composed = self.composed.pixels_mut();
-            fill_magnifier(frame, composed, composed_width, &layout);
+            fill_magnifier(frame, composed, composed_width, &layout, visible);
+
+            let thickness = (2.0 * layout.scale).round().max(1.0) as i32;
+            let shadow = (3.0 * layout.scale).round().max(2.0) as i32;
+            unsafe {
+                fill(hdc, layout.x, layout.y, layout.side, thickness, self.accent);
+                fill(
+                    hdc,
+                    layout.x,
+                    layout.y + layout.side - thickness,
+                    layout.side,
+                    thickness,
+                    self.accent,
+                );
+                fill(hdc, layout.x, layout.y, thickness, layout.side, self.accent);
+                fill(
+                    hdc,
+                    layout.x + layout.side - thickness,
+                    layout.y,
+                    thickness,
+                    layout.side,
+                    self.accent,
+                );
+
+                let center_x = layout.x + layout.center.0 * layout.cell + layout.cell / 2;
+                let center_y = layout.y + layout.center.1 * layout.cell + layout.cell / 2;
+                fill(
+                    hdc,
+                    layout.x,
+                    center_y - shadow / 2,
+                    layout.side,
+                    shadow,
+                    self.dark,
+                );
+                fill(hdc, layout.x, center_y, layout.side, 1, self.white);
+                fill(
+                    hdc,
+                    center_x - shadow / 2,
+                    layout.y,
+                    shadow,
+                    layout.side,
+                    self.dark,
+                );
+                fill(hdc, center_x, layout.y, 1, layout.side, self.white);
+
+                let cell_rect = windows::Win32::Foundation::RECT {
+                    left: layout.x + layout.center.0 * layout.cell,
+                    top: layout.y + layout.center.1 * layout.cell,
+                    right: layout.x + (layout.center.0 + 1) * layout.cell,
+                    bottom: layout.y + (layout.center.1 + 1) * layout.cell,
+                };
+                let _ = FrameRect(hdc, &cell_rect, self.accent);
+            }
         }
-
-        let scale = layout.scale;
-        let thickness = (2.0 * scale).round().max(1.0) as i32;
-        let shadow = (3.0 * scale).round().max(2.0) as i32;
-        unsafe {
-            fill(hdc, layout.x, layout.y, layout.side, thickness, self.accent);
-            fill(
-                hdc,
-                layout.x,
-                layout.y + layout.side - thickness,
-                layout.side,
-                thickness,
-                self.accent,
-            );
-            fill(hdc, layout.x, layout.y, thickness, layout.side, self.accent);
-            fill(
-                hdc,
-                layout.x + layout.side - thickness,
-                layout.y,
-                thickness,
-                layout.side,
-                self.accent,
-            );
-
-            let center_x = layout.x + layout.center.0 * layout.cell + layout.cell / 2;
-            let center_y = layout.y + layout.center.1 * layout.cell + layout.cell / 2;
-            fill(
-                hdc,
-                layout.x,
-                center_y - shadow / 2,
-                layout.side,
-                shadow,
-                self.dark,
-            );
-            fill(hdc, layout.x, center_y, layout.side, 1, self.white);
-            fill(
-                hdc,
-                center_x - shadow / 2,
-                layout.y,
-                shadow,
-                layout.side,
-                self.dark,
-            );
-            fill(hdc, center_x, layout.y, 1, layout.side, self.white);
-
-            let cell_rect = windows::Win32::Foundation::RECT {
-                left: layout.x + layout.center.0 * layout.cell,
-                top: layout.y + layout.center.1 * layout.cell,
-                right: layout.x + (layout.center.0 + 1) * layout.cell,
-                bottom: layout.y + (layout.center.1 + 1) * layout.cell,
-            };
-            let _ = FrameRect(hdc, &cell_rect, self.accent);
+        if intersect(label, dirty).is_some() {
+            unsafe { self.paint_chip(hdc, &text, label, layout.scale) };
         }
+    }
 
+    fn magnifier_label(&self, layout: &MagnifierLayout) -> (String, RectI) {
         let text = match &self.copied_color {
             Some(hex) => format!("已复制 {hex}"),
             None => layout.hex.clone(),
         };
+        let scale = layout.scale;
         let font = self.font_for(scale);
-        let (_, text_height) = unsafe { kit_text::text_size(hdc, &text, font) };
+        let (_, text_height) = unsafe { kit_text::text_size(self.composed.dc, &text, font) };
         let chip_height = text_height + 2 * ((5.0 * scale) as i32);
         let label_gap = (6.0 * scale).round() as i32;
         let below = layout.y + layout.side + label_gap + chip_height / 2;
@@ -1313,16 +1382,14 @@ impl Overlay {
         } else {
             (layout.y - label_gap - chip_height / 2).max(layout.bounds.y + chip_height / 2)
         };
-        unsafe {
-            self.draw_chip(
-                hdc,
-                &text,
-                layout.x + layout.side / 2,
-                center_y,
-                scale,
-                layout.bounds,
-            );
-        }
+        let label = self.chip_rect(
+            &text,
+            layout.x + layout.side / 2,
+            center_y,
+            scale,
+            layout.bounds,
+        );
+        (text, label)
     }
 
     /// 复制光标下的颜色值（`C`）。
@@ -1361,52 +1428,40 @@ impl Overlay {
     }
 
     /// 根据当前拖拽与工具生成预览标注。
-    fn preview_shape(&self, drag: &ShapeDrag) -> Option<Shape> {
-        let moved =
-            (drag.current.0 - drag.start.0).abs() + (drag.current.1 - drag.start.1).abs() >= 2;
+    fn drag_shape<P: AsRef<[Point]>>(
+        &self,
+        start: Point,
+        current: Point,
+        points: P,
+    ) -> Option<Shape<P>> {
+        let moved = (current.0 - start.0).abs() + (current.1 - start.1).abs() >= 2;
 
         let kind = match self.tool {
-            Tool::Pen => {
-                if drag.points.len() >= 2 {
-                    Some(ShapeKind::Pen {
-                        points: drag.points.clone(),
-                    })
-                } else {
-                    None
-                }
-            }
-            Tool::Highlight => {
-                if drag.points.len() >= 2 {
-                    Some(ShapeKind::Highlight {
-                        points: drag.points.clone(),
-                    })
-                } else {
-                    None
-                }
-            }
+            Tool::Pen if points.as_ref().len() >= 2 => Some(ShapeKind::Pen { points }),
+            Tool::Highlight if points.as_ref().len() >= 2 => Some(ShapeKind::Highlight { points }),
             Tool::Line if moved => Some(ShapeKind::Line {
-                a: drag.start,
-                b: drag.current,
+                a: start,
+                b: current,
             }),
             Tool::Arrow if moved => Some(ShapeKind::Arrow {
-                a: drag.start,
-                b: drag.current,
+                a: start,
+                b: current,
             }),
             Tool::Rect if moved => Some(ShapeKind::Rect {
-                a: drag.start,
-                b: drag.current,
+                a: start,
+                b: current,
             }),
             Tool::Ellipse if moved => Some(ShapeKind::Ellipse {
-                a: drag.start,
-                b: drag.current,
+                a: start,
+                b: current,
             }),
             Tool::Mosaic if moved => Some(ShapeKind::Mosaic {
-                a: drag.start,
-                b: drag.current,
+                a: start,
+                b: current,
                 block: (self.width * 2.0).round().max(4.0) as u32,
             }),
             Tool::Step => Some(ShapeKind::Step {
-                center: drag.current,
+                center: current,
                 index: self
                     .document
                     .as_ref()
@@ -1507,9 +1562,8 @@ impl Overlay {
             let _ = ReleaseCapture();
         }
 
-        if let Some(shape) = self.preview_shape(&drag)
-            && let Some(document) = self.document.as_mut()
-            && let Err(error) = document.add(shape)
+        if let Some(shape) = self.drag_shape(drag.start, drag.current, drag.points)
+            && let Err(error) = self.add_shape(shape)
         {
             ::log::error!("添加标注失败: {error}");
         }
@@ -1574,7 +1628,7 @@ impl Overlay {
             ToolbarAction::Window => {
                 if let Some(rect) = self.window {
                     self.selection.set_selection(rect);
-                    let _ = self.setup_document();
+                    self.selection_changed();
                     self.refresh_toolbar();
                     self.invalidate();
                 }
@@ -1681,8 +1735,11 @@ impl Overlay {
 
     /// 处理鼠标移动：拖拽、框选、工具栏悬停与光标。
     fn on_mouse_move(&mut self, screen: (i32, i32)) {
+        let cursor_moved = self.cursor != screen;
+        if cursor_moved {
+            self.invalidate_magnifier();
+        }
         self.cursor = screen;
-        let mut needs_paint = false;
 
         // 步骤 1：文字框拖拽优先，处理移动或缩放。
         let text_drag = match &self.drag {
@@ -1723,11 +1780,27 @@ impl Overlay {
         // 步骤 2：更新标注拖拽或选区框选。
         if matches!(self.drag, Some(Drag::Shape(_))) {
             self.update_drag(screen);
-            needs_paint = true;
+            self.invalidate();
         } else if self.selection.is_active() {
+            let before = self.selection.current_rect();
+            let previous_toolbar = self.toolbar.as_ref().map(toolbar_damage);
             self.selection.update(screen.0, screen.1, self.area);
-            self.refresh_toolbar();
-            needs_paint = true;
+            let after = self.selection.current_rect();
+            if before != after {
+                self.refresh_toolbar();
+                for rect in [before, after].into_iter().flatten() {
+                    self.invalidate_selection(rect);
+                }
+                for rect in [previous_toolbar, self.toolbar.as_ref().map(toolbar_damage)]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.invalidate_region(rect);
+                }
+                if self.tooltip_action.is_some() {
+                    self.invalidate();
+                }
+            }
         }
 
         // 步骤 3：更新工具栏悬停状态与提示定时器。
@@ -1738,8 +1811,11 @@ impl Overlay {
             .and_then(|toolbar| toolbar.hit(client.0, client.1));
         if hover != self.toolbar_hover {
             self.toolbar_hover = hover;
-            self.tooltip_action = None;
-            needs_paint = true;
+            if self.tooltip_action.take().is_some() {
+                self.invalidate();
+            } else if let Some(toolbar) = &self.toolbar {
+                self.invalidate_region(toolbar_damage(toolbar));
+            }
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_TOOLTIP);
                 if hover.is_some() && !matches!(hover, Some(ToolbarAction::Noop)) {
@@ -1747,17 +1823,11 @@ impl Overlay {
                 }
             }
         }
-        if needs_paint {
-            self.invalidate();
-        }
-
         // 步骤 4：按最新状态刷新光标，并让放大镜跟随鼠标。
         self.update_cursor();
-        let show = self.magnifier_should_show();
-        if show || self.magnifier_on {
-            self.invalidate();
+        if cursor_moved {
+            self.invalidate_magnifier();
         }
-        self.magnifier_on = show;
     }
 
     /// 处理左键释放：结束文字拖拽、标注或框选。
@@ -1777,7 +1847,7 @@ impl Overlay {
             return;
         }
 
-        // 步骤 2：落下标注，或结束选区框选并创建文档。
+        // 步骤 2：落下标注或结束选区框选。
         if matches!(self.drag, Some(Drag::Shape(_))) {
             self.update_drag(screen);
             self.finish_drag();
@@ -1797,9 +1867,7 @@ impl Overlay {
             match end {
                 EndResult::Cancelled => self.cancel(),
                 _ => {
-                    if let Err(error) = self.setup_document() {
-                        ::log::error!("创建标注文档失败: {error}");
-                    }
+                    self.selection_changed();
                     self.refresh_toolbar();
                     self.invalidate();
                 }
@@ -1891,7 +1959,7 @@ impl Overlay {
         } else {
             self.selection.move_by(dx, dy, self.area);
         }
-        let _ = self.setup_document();
+        self.selection_changed();
         self.invalidate();
     }
 
@@ -1976,6 +2044,79 @@ impl Overlay {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
+
+    fn invalidate_region(&self, rect: RectI) {
+        let canvas = RectI::new(0, 0, self.area.width, self.area.height);
+        if let Some(rect) = intersect(rect, canvas) {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), Some(&win_rect(rect)), false);
+            }
+        }
+    }
+
+    fn invalidate_selection(&self, rect: RectI) {
+        for region in self.selection_damage(rect) {
+            self.invalidate_region(region);
+        }
+    }
+
+    fn selection_damage(&self, rect: RectI) -> [RectI; 2] {
+        let (_, scale) = self.host_of(rect);
+        [
+            inflate(self.to_local(rect), (4.0 * scale).ceil() as i32),
+            self.selection_chip(rect).1,
+        ]
+    }
+
+    fn invalidate_magnifier(&self) {
+        if let Some(damage) = self.magnifier_damage() {
+            for region in damage {
+                self.invalidate_region(region);
+            }
+        }
+    }
+
+    fn magnifier_damage(&self) -> Option<[RectI; 2]> {
+        if !self.magnifier_should_show() {
+            return None;
+        }
+        let layout = self.magnifier_layout()?;
+        Some([
+            RectI::new(layout.x, layout.y, layout.side, layout.side),
+            self.magnifier_label(&layout).1,
+        ])
+    }
+}
+
+fn toolbar_damage(toolbar: &Toolbar) -> RectI {
+    // 包含面板阴影及抗锯齿边缘。
+    inflate(toolbar.rect, (4.0 * toolbar.scale()).ceil() as i32)
+}
+
+fn inflate(rect: RectI, margin: i32) -> RectI {
+    RectI::new(
+        rect.x - margin,
+        rect.y - margin,
+        rect.width + 2 * margin,
+        rect.height + 2 * margin,
+    )
+}
+
+fn intersect(a: RectI, b: RectI) -> Option<RectI> {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
+    (right > x && bottom > y).then(|| RectI::new(x, y, right - x, bottom - y))
+}
+
+fn win_rect(rect: RectI) -> RECT {
+    RECT {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.width,
+        bottom: rect.y + rect.height,
+    }
 }
 
 impl Drop for Overlay {
@@ -2024,13 +2165,7 @@ fn host_monitor(
 
 /// 两个矩形的重叠面积（物理像素）。
 fn overlap_area(left: RectI, right: RectI) -> i64 {
-    let width = (left.x + left.width).min(right.x + right.width) - left.x.max(right.x);
-    let height = (left.y + left.height).min(right.y + right.height) - left.y.max(right.y);
-    if width <= 0 || height <= 0 {
-        0
-    } else {
-        i64::from(width) * i64::from(height)
-    }
+    intersect(left, right).map_or(0, |rect| i64::from(rect.width) * i64::from(rect.height))
 }
 
 /// 与矩形重叠面积最大的显示器；完全不重叠时为 None。
@@ -2060,17 +2195,18 @@ unsafe fn build_fonts(monitors: &[MonitorInfo], fallback: f32) -> Vec<(f32, HFON
     }
 }
 
-/// 生成压暗且不透明的 BGRA 副本。
-fn dim_bgra(bgra: &[u8]) -> Vec<u8> {
+/// 将压暗且不透明的 BGRA 像素直接写到目标表面。
+fn dim_bgra(bgra: &[u8], dimmed: &mut [u8]) {
     const FACTOR: u16 = 115;
-    let mut dimmed = bgra.to_vec();
-    for pixel in dimmed.as_chunks_mut::<4>().0 {
-        for channel in &mut pixel[..3] {
-            *channel = ((*channel as u16 * FACTOR) / 255) as u8;
-        }
-        pixel[3] = 255;
+    let darken = |channel| (u16::from(channel) * FACTOR / 255) as u8;
+    for (dst, src) in dimmed
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(bgra.as_chunks::<4>().0)
+    {
+        *dst = [darken(src[0]), darken(src[1]), darken(src[2]), 255];
     }
-    dimmed
 }
 
 /// 尽力把窗口置前；必要时临时附加前台线程输入队列。
@@ -2128,8 +2264,8 @@ fn fill_magnifier(
     composed: &mut [u8],
     composed_width: usize,
     layout: &MagnifierLayout,
+    dirty: RectI,
 ) {
-    let composed_height = composed.len() / (composed_width * 4);
     let source_width = frame.width as i32;
     let source_height = frame.height as i32;
 
@@ -2148,19 +2284,16 @@ fn fill_magnifier(
             let origin_x = layout.x + cell_x * layout.cell;
             let origin_y = layout.y + cell_y * layout.cell;
 
-            for offset_y in 0..layout.cell {
-                let target_y = origin_y + offset_y;
-                if target_y < 0 || target_y as usize >= composed_height {
-                    continue;
-                }
+            let cell = RectI::new(origin_x, origin_y, layout.cell, layout.cell);
+            let Some(visible) = intersect(cell, dirty) else {
+                continue;
+            };
+            for target_y in visible.y..visible.y + visible.height {
                 let row = target_y as usize * composed_width;
-                for offset_x in 0..layout.cell {
-                    let target_x = origin_x + offset_x;
-                    if target_x < 0 || target_x as usize >= composed_width {
-                        continue;
-                    }
-                    let target = (row + target_x as usize) * 4;
-                    composed[target..target + 4].copy_from_slice(pixel);
+                let start = (row + visible.x as usize) * 4;
+                let end = start + visible.width as usize * 4;
+                for dst in composed[start..end].as_chunks_mut::<4>().0 {
+                    dst.copy_from_slice(pixel);
                 }
             }
         }
@@ -2521,9 +2654,139 @@ mod tests {
         };
 
         let mut composed = vec![0u8; 30 * 30 * 4];
-        fill_magnifier(&frame, &mut composed, 30, &layout);
+        fill_magnifier(&frame, &mut composed, 30, &layout, RectI::new(0, 0, 30, 30));
         for pixel in composed.as_chunks::<4>().0 {
             assert_eq!(pixel, &[7, 8, 9, 255]);
         }
+
+        composed.fill(0);
+        let dirty = RectI::new(3, 5, 6, 7);
+        fill_magnifier(&frame, &mut composed, 30, &layout, dirty);
+        for (index, pixel) in composed.as_chunks::<4>().0.iter().enumerate() {
+            let point = ((index % 30) as i32, (index / 30) as i32);
+            assert_eq!(
+                pixel,
+                if inside(dirty, point) {
+                    &[7, 8, 9, 255]
+                } else {
+                    &[0; 4]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn borrowed_stroke_paints_only_inside_the_dirty_region() {
+        let surface = Dib::from_bgra(64, 24, &[255; 64 * 24 * 4]).unwrap();
+        let points = [(2, 12), (32, 12), (62, 12)];
+        let shape = Shape::new(
+            ShapeKind::Pen {
+                points: points.as_slice(),
+            },
+            0xFFFF_0000,
+            4.0,
+        );
+        unsafe {
+            let saved = SaveDC(surface.dc);
+            assert_ne!(saved, 0);
+            let _ = IntersectClipRect(surface.dc, 20, 0, 44, 24);
+            render::draw_vector(surface.dc, &shape, (0, 0)).unwrap();
+            let _ = RestoreDC(surface.dc, saved);
+            let _ = GdiFlush();
+        }
+        let pixels = surface.pixels().as_chunks::<4>().0;
+        assert_eq!(&pixels[12 * 64 + 30][..3], &[0, 0, 255]);
+        assert!(
+            pixels
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !(20..44).contains(&(i % 64)))
+                .all(|(_, pixel)| pixel == &[255; 4])
+        );
+    }
+
+    #[test]
+    fn dirty_composition_matches_full_paint_across_monitors() {
+        let primary = monitor(-360, 0, 360, 400, true, 96);
+        let secondary = monitor(0, 40, 440, 360, false, 144);
+        let area = monitor(-360, 0, 800, 400, true, 96).rect;
+        let canvas = RectI::new(0, 0, area.width, area.height);
+        let mut frame = Frame {
+            width: area.width as u32,
+            height: area.height as u32,
+            origin: (area.x, area.y),
+            bgra: vec![0; area.width as usize * area.height as usize * 4],
+        };
+        for (index, pixel) in frame.bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = [index as u8, (index / 8) as u8, 195, 255];
+        }
+        let mut overlay = Overlay::new(frame, area, OverlayOptions::default()).unwrap();
+        overlay.hint_monitor = primary.rect;
+        overlay.monitors = vec![primary, secondary];
+        overlay.fonts = unsafe { build_fonts(&overlay.monitors, overlay.ui_scale) };
+
+        let old = RectI::new(-335, 155, 130, 80);
+        let new = RectI::new(95, 175, 110, 75);
+        overlay.selection.set_selection(old);
+        overlay.cursor = (-260, 74);
+        overlay.refresh_toolbar();
+        overlay.compose();
+
+        let old_magnifier = overlay.magnifier_damage().unwrap();
+        let old_toolbar = toolbar_damage(overlay.toolbar.as_ref().unwrap());
+        overlay.selection.set_selection(new);
+        overlay.cursor = (205, 116);
+        overlay.refresh_toolbar();
+        let new_toolbar = toolbar_damage(overlay.toolbar.as_ref().unwrap());
+        let new_magnifier = overlay.magnifier_damage().unwrap();
+
+        for region in overlay
+            .selection_damage(old)
+            .into_iter()
+            .chain(overlay.selection_damage(new))
+            .chain([old_toolbar, new_toolbar])
+            .chain(old_magnifier)
+            .chain(new_magnifier)
+        {
+            if let Some(region) = intersect(canvas, region) {
+                overlay.compose_region(region);
+            }
+        }
+        let _ = unsafe { GdiFlush() };
+        let partial = overlay.composed.pixels().to_vec();
+        overlay.compose();
+        let _ = unsafe { GdiFlush() };
+        assert_eq!(
+            partial
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(overlay.composed.pixels().as_chunks::<4>().0)
+                .position(|(a, b)| a[..3] != b[..3]),
+            None
+        );
+
+        // 普通选区直接导出；第一次标注才分配画布，同选区撤销后保留重做。
+        assert!(overlay.document.is_none());
+        assert_eq!(
+            overlay.export_image().unwrap().bgra,
+            overlay.frame.crop(new).unwrap().bgra
+        );
+        overlay
+            .add_shape(Shape::new(
+                ShapeKind::Line {
+                    a: (10, 10),
+                    b: (40, 35),
+                },
+                0xFFFF_0000,
+                4.0,
+            ))
+            .unwrap();
+        assert!(overlay.document.as_mut().unwrap().undo());
+        overlay.selection_changed();
+        assert!(overlay.document.as_ref().unwrap().can_redo());
+        overlay.selection.set_selection(old);
+        overlay.selection_changed();
+        assert!(overlay.document.is_none());
     }
 }

@@ -43,7 +43,7 @@ pub fn draw_shape(surface: &mut Dib, shape: &Shape, offset: Point) -> Result<()>
 }
 
 /// 把矢量形状绘制到任意 DC。
-pub fn draw_vector(hdc: HDC, shape: &Shape, offset: Point) -> Result<()> {
+pub fn draw_vector(hdc: HDC, shape: &Shape<impl AsRef<[Point]>>, offset: Point) -> Result<()> {
     init()?;
     unsafe {
         let mut graphics: *mut GpGraphics = null_mut();
@@ -73,7 +73,7 @@ pub fn draw_vector(hdc: HDC, shape: &Shape, offset: Point) -> Result<()> {
 }
 
 /// 按形状类型绘制。
-fn draw_kind(graphics: *mut GpGraphics, shape: &Shape) -> Result<()> {
+fn draw_kind(graphics: *mut GpGraphics, shape: &Shape<impl AsRef<[Point]>>) -> Result<()> {
     // 步骤 1：绘制基础矢量形状，临时 GDI+ 对象用后立即释放。
     let color = shape.stroke.color;
     let width = shape.stroke.width.max(1.0);
@@ -151,6 +151,7 @@ fn draw_kind(graphics: *mut GpGraphics, shape: &Shape) -> Result<()> {
                 check(status, "GdipDrawEllipse")?;
             }
             ShapeKind::Pen { points } | ShapeKind::Highlight { points } => {
+                let points = points.as_ref();
                 if points.len() < 2 {
                     return Ok(());
                 }

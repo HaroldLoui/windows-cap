@@ -26,7 +26,7 @@ impl Stroke {
 
 /// 标注形状。
 #[derive(Clone, Debug, PartialEq)]
-pub enum ShapeKind {
+pub enum ShapeKind<P = Vec<Point>> {
     Line {
         a: Point,
         b: Point,
@@ -44,10 +44,10 @@ pub enum ShapeKind {
         b: Point,
     },
     Pen {
-        points: Vec<Point>,
+        points: P,
     },
     Highlight {
-        points: Vec<Point>,
+        points: P,
     },
     Text {
         pos: Point,
@@ -71,14 +71,14 @@ pub enum ShapeKind {
 
 /// 带描边的标注形状。
 #[derive(Clone, Debug, PartialEq)]
-pub struct Shape {
-    pub kind: ShapeKind,
+pub struct Shape<P = Vec<Point>> {
+    pub kind: ShapeKind<P>,
     pub stroke: Stroke,
 }
 
-impl Shape {
+impl<P> Shape<P> {
     /// 创建标注形状。
-    pub fn new(kind: ShapeKind, color: u32, width: f32) -> Self {
+    pub fn new(kind: ShapeKind<P>, color: u32, width: f32) -> Self {
         Self {
             kind,
             stroke: Stroke::new(color, width),

@@ -11,9 +11,6 @@ pub enum AppError {
     #[error("I/O 错误: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("图像编码失败: {0}")]
-    Image(#[from] image::ImageError),
-
     #[error("{0}")]
     Message(String),
 }
